@@ -1,8 +1,8 @@
 import * as Cesium from 'cesium';
-import { chooseNames, rankOf, roadAt, uprightAngle } from './roads.js';
-import { tileOf, tilesAround } from '../core/search/roadTiles.js';
+import { chooseNames, rankOf, roadAt, uprightAngle } from '../nav/roads.js';
+import { tileOf, tilesAround } from '../search/roadTiles.js';
 
-// Street names on the car map, drawn on the screen: always upright, whichever
+// Street names close to the ground, drawn on the screen: always upright, whichever
 // way the map is turned, along their road, never over the vehicle or the
 // readouts. The names come from the basemap's own tiles (already fetched and
 // decoded in its worker). Which ones show is chosen again a few times a
@@ -22,14 +22,20 @@ const REACH = 2.2;
  * @param {{ basemap: () => { streets?: (x: number, y: number) => Promise<object[]> }|null,
  *   car: () => { lat: number, lon: number, heading: number, accuracy?: number }|null,
  *   range: () => number, clear: () => number[][],
- *   onRoad: (name: string|null) => void }} opts
+ *   onRoad?: (name: string|null) => void, near?: () => boolean,
+ *   terrain?: boolean }} opts
  *   car: the vehicle (else the middle of the view is used); clear: boxes to
- *   keep free (CSS px); onRoad: the road being driven, when it changes.
+ *   keep free (CSS px); onRoad: the road being driven, when it changes; near:
+ *   whether the view is close enough for names at all; terrain: the globe may
+ *   have relief.
  */
-export function createStreetNames(viewer, { basemap, car, range, clear, onRoad }) {
+export function createStreetNames(
+  viewer,
+  { basemap, car, range, clear, onRoad, near = () => true, terrain = false },
+) {
   const { scene } = viewer;
   const canvas = document.createElement('canvas');
-  canvas.className = 'car-streets';
+  canvas.className = 'argus-streets';
   canvas.setAttribute('aria-hidden', 'true');
   viewer.container.appendChild(canvas);
   const g = canvas.getContext('2d');
@@ -66,7 +72,23 @@ export function createStreetNames(viewer, { basemap, car, range, clear, onRoad }
     const p = Cesium.SceneTransforms.worldToWindowCoordinates(scene, world, win);
     return p ? [p.x, p.y] : null;
   }
-  const world = (p) => Cesium.Cartesian3.fromDegrees(p[1], p[0], 0);
+  // Over real terrain the names lie on it: at the ground's height round the
+  // view, and the few on screen each at their own.
+  let ground = 0;
+  const carto = new Cesium.Cartographic();
+  function groundAt(lat, lon) {
+    const hgt = scene.globe.getHeight(
+      Cesium.Cartographic.fromDegrees(lon, lat, 0, carto),
+    );
+    // Until the fine tiles are in, a coarse one answers with nonsense.
+    return hgt > -500 && hgt < 9000 ? hgt : null;
+  }
+  function lift(p, height) {
+    p.h = height;
+    p.wa = Cesium.Cartesian3.fromDegrees(p.a[1], p.a[0], height);
+    p.wb = Cesium.Cartesian3.fromDegrees(p.b[1], p.b[0], height);
+    p.mid = Cesium.Cartesian3.midpoint(p.wa, p.wb, new Cesium.Cartesian3());
+  }
 
   /** Load the 3 x 3 tiles round the vehicle, drop the ones left behind. */
   function loadTiles(at) {
@@ -89,9 +111,7 @@ export function createStreetNames(viewer, { basemap, car, range, clear, onRoad }
           if (!tiles.has(k)) return;
           for (const p of list) {
             p.key = `${p.text}|${p.a[0].toFixed(5)},${p.a[1].toFixed(5)}`;
-            p.wa = world(p.a);
-            p.wb = world(p.b);
-            p.mid = Cesium.Cartesian3.midpoint(p.wa, p.wb, new Cesium.Cartesian3());
+            lift(p, ground);
           }
           tiles.set(k, list);
           collect();
@@ -167,10 +187,15 @@ export function createStreetNames(viewer, { basemap, car, range, clear, onRoad }
       });
     }
     chosen = chooseNames(cands, { h: FONT_PX + 4, clear: clear() });
+    if (!terrain) return;
+    for (const { piece } of chosen) {
+      const hgt = groundAt((piece.a[0] + piece.b[0]) / 2, (piece.a[1] + piece.b[1]) / 2);
+      if (hgt !== null && Math.abs(hgt - piece.h) > 2) lift(piece, hgt);
+    }
   }
 
   function draw() {
-    if (!on || !pieces.length) {
+    if (!on || !pieces.length || !near()) {
       if (drawn) g.clearRect(0, 0, canvas.width, canvas.height);
       drawn = false;
       return;
@@ -212,16 +237,22 @@ export function createStreetNames(viewer, { basemap, car, range, clear, onRoad }
 
   /** Follow the vehicle: its tiles and the road it is on (on every fix). */
   function update() {
+    if (!on || !near()) return;
     const now = performance.now();
     if (now - tilesAt < TILES_MS * 0.8) return;
     tilesAt = now;
     const at = car();
     if (!at) return;
+    const hgt = terrain ? groundAt(at.lat, at.lon) : null;
+    if (hgt !== null && Math.abs(hgt - ground) > 10) {
+      ground = hgt;
+      for (const p of pieces) lift(p, ground);
+    }
     loadTiles(at);
     const next = roadAt(pieces, at, road);
     if (next === road) return;
     road = next;
-    onRoad(road);
+    onRoad?.(road);
   }
 
   return {

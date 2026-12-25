@@ -43,7 +43,7 @@ import { createFollowView } from './follow.js';
 import { createMotion } from './motion.js';
 import { createPerf } from './perf.js';
 import { createRouteView } from './routeView.js';
-import { createStreetNames } from './streets.js';
+import { createStreetNames } from '../core/scene/streetNames.js';
 import { createNavBanner, createVehicleWidget } from './panels.js';
 import { createSharedLayers } from '../core/share/session.js';
 import { decodeShareHash } from '../core/share/state.js';

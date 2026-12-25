@@ -4,6 +4,7 @@ import { createFreeTerrain } from './terrain.js';
 import { wireContextLossHandling } from './contextLoss.js';
 import { createOcclusionCuller } from './occlusion.js';
 import { startRenderLoop } from './renderLoop.js';
+import { addPolarCaps } from './polarCaps.js';
 
 // Build the Cesium Viewer for the bare globe, configured from a quality profile.
 //
@@ -86,6 +87,8 @@ export async function createViewer(
   // poles; a tile still loading) the globe shows its base colour: the ctOS
   // ground, not Cesium's default blue-white cap.
   scene.globe.baseColor = Cesium.Color.fromCssColorString('#121212');
+
+  addPolarCaps(scene);
 
   // Keep the atmosphere/lighting cheap on constrained tiers.
   scene.fog.enabled = profile.tier !== 'minimal';

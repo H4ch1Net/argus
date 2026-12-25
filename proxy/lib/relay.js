@@ -315,6 +315,17 @@ export function orderByHealth(bases, health, now = Date.now()) {
   return [bases.reduce((a, b) => (until(b) < until(a) ? b : a))];
 }
 
+/** The image type of a body by its first bytes, or null. */
+export function sniffImage(buf) {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  const head = buf.toString('latin1', 0, 12);
+  if (head.startsWith('\x89PNG\r\n')) return 'image/png';
+  if (/^GIF8[79]a/.test(head)) return 'image/gif';
+  if (head.startsWith('RIFF') && head.endsWith('WEBP')) return 'image/webp';
+  return null;
+}
+
 /** Read a fetch body, refusing one larger than maxBytes. */
 const readCapped = (res, maxBytes, what) =>
   readUpstream(res, maxBytes, () => new RelayError(502, `${what}: body too large`));
@@ -739,7 +750,10 @@ export async function handleRelay(
       if (fromCache(staleMs, 'stale')) return;
     }
     const kept = { ...SAFE_HEADERS };
-    const ct = upstream.headers.get('content-type');
+    let ct = upstream.headers.get('content-type');
+    // Some image hosts do not say what they send: the bytes do.
+    if (feed.imageOnly && /^(application|binary)\/octet-stream/i.test(ct || ''))
+      ct = sniffImage(buf) ?? ct;
     if (ct) kept['content-type'] = ct;
     // An image feed serves images only: an HTML or script body on the app's
     // own origin would be a way in.

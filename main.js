@@ -1786,6 +1786,7 @@ async function setupScene(app, splash) {
   // street level with buildings. Without it (no proxy, or the tile set cannot
   // be reached) they fall back to the Esri dark canvas and reference labels.
   let vectorFailed = null; // set once imagery and labels exist
+  let vectorDown = false;
   if (proxyClient && (!health || feedConfigured(health, 'openfreemap-tiles'))) {
     const [{ createVectorBasemap }, { VectorTileImageryProvider }, { setVectorBasemap }] =
       await Promise.all([
@@ -1804,6 +1805,7 @@ async function setupScene(app, splash) {
         body: `${err?.message || err}; using the Esri dark canvas instead`,
       });
       setVectorBasemap(null);
+      vectorDown = true;
       vectorFailed?.();
     });
   }
@@ -1823,6 +1825,49 @@ async function setupScene(app, splash) {
     if (imagery.current() === 'dark') imagery.reload();
     labels.refresh();
   };
+
+  // Street names: close to the ground they are drawn on the screen, upright
+  // whichever way the map is turned (core/scene/streetNames.js; the car has
+  // its own). Without the vector basemap, or from higher up, the label tiles.
+  let streetNames = null;
+  const STREETS_BELOW_M = 4500;
+  const eyeHeight = () => app.viewer.camera.positionCartographic.height;
+  if (!car && app.basemap) {
+    const { createStreetNames } = await import('./core/scene/streetNames.js');
+    streetNames = createStreetNames(app.viewer, {
+      basemap: () => app.basemap,
+      car: () => followFix() ?? osm.middle(),
+      range: eyeHeight,
+      terrain: true,
+      near: () => !vectorDown && eyeHeight() < STREETS_BELOW_M,
+      clear: () => {
+        const i = overlay.geometry();
+        return [
+          [0, 0, i.w, i.insets.top],
+          [0, i.h - i.insets.bottom, i.w, i.h],
+          [0, 0, i.insets.left, i.h],
+          [i.w - i.insets.right, 0, i.w, i.h],
+        ];
+      },
+    });
+    setInterval(() => !document.hidden && streetNames.update(), 1000);
+  }
+  let streetsOn = !car;
+  const setStreetNames = (on) => {
+    streetsOn = on;
+    streetNames?.setOn(on);
+    syncStreets();
+  };
+  // The label tiles' own street names only where the ones above do not reach.
+  const syncStreets = () => {
+    const want =
+      streetsOn && (!streetNames || vectorDown || eyeHeight() >= STREETS_BELOW_M);
+    if (labels.get('roads') !== want) labels.set('roads', want);
+  };
+  if (!car) {
+    app.viewer.camera.moveEnd.addEventListener(syncStreets);
+    syncStreets();
+  }
 
   const terrain = createTerrainController(app.viewer, {
     proxyBase: proxyBase || null,
@@ -1912,7 +1957,8 @@ async function setupScene(app, splash) {
     roads: createSwitch({
       label: 'Street names',
       title: 'Roads and street names from map tiles',
-      onToggle: (on) => labels.set('roads', on),
+      on: true,
+      onToggle: (on) => setStreetNames(on),
     }),
   };
   viewParts.map.push(
@@ -3269,7 +3315,7 @@ async function setupScene(app, splash) {
       labels: {
         cities: overlay.options().cities,
         places: labels.get('places'),
-        roads: labels.get('roads'),
+        roads: streetsOn,
       },
       track: tk ? { layer: tk, id: String(t.id) } : undefined,
     });
@@ -3381,6 +3427,7 @@ async function setupScene(app, splash) {
     }
     for (const [k, on] of Object.entries(shared.labels ?? {})) {
       if (k === 'cities') overlay.setOptions({ cities: on });
+      else if (k === 'roads') setStreetNames(on);
       else labels.set(k, on);
       labelSwitches[k]?.set(on);
     }

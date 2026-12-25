@@ -72,10 +72,10 @@ test('the feeds validate, are registered, pinned, named and governed', async () 
     assert.match(f.baseUrl, /^https:\/\//, `${f.id} is https`);
     assert.equal(f.auth, undefined);
   }
-  // Every upstream is marked as untested, in the file itself.
+  // Every upstream says in the file itself whether anyone has run it.
   const src = fs.readFileSync(new URL('../feeds/webcams.js', import.meta.url), 'utf8');
   const marks = src.match(
-    /\/\/ Per the provider's documentation, not live-tested here\./g,
+    /\/\/ (Per the provider's documentation, not live-tested here\.|Checked [A-Z][a-z]{2} \d{4}: )/g,
   );
   const objects = src.match(/^ {4}id(?::|,$)/gm);
   assert.equal(marks?.length, objects.length, 'one marker per feed definition');
@@ -94,7 +94,7 @@ test('stills: image-only, keyless; catalogues: cached', () => {
   assert.ok(feed('windy').cache.ttlMs + feed('windy').cache.staleMs <= 12 * 60_000);
 });
 
-test('keys: exactly these feeds, injected server side, required', () => {
+test('keys: exactly these feeds, injected server side, required', async () => {
   const keyed = webcamFeeds.filter((f) => f.inject?.length);
   const expected = {
     ...KEYED,
@@ -105,8 +105,9 @@ test('keys: exactly these feeds, injected server side, required', () => {
   assert.deepEqual(keyed.map((f) => f.id).sort(), Object.keys(expected).sort());
   for (const f of keyed) assert.deepEqual(f.inject, [expected[f.id]], f.id);
   // core's keyed networks name the same feed and env var as the proxy injects.
+  const { feeds } = await import('../feeds.js');
   for (const s of KEYED_CAMERA_SOURCES) {
-    const f = feed(s.feedId);
+    const f = feeds.find((x) => x.id === s.feedId);
     assert.ok(f, `${s.feedId} has a feed`);
     assert.equal(f.inject[0].secret, s.env, `${s.id} env var`);
   }

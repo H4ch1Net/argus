@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chooseNames, distanceToPiece, roadAt, uprightAngle } from './roads.js';
-import { destination } from './model.js';
+import { destination } from './geo.js';
 
 const HERE = { lat: 34.05, lon: -118.3 };
 /** A road through the point `off` metres east or north of HERE. */

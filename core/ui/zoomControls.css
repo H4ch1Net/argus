@@ -103,13 +103,19 @@
   outline: none;
 }
 @media (pointer: coarse) {
+  /* A fingertip, not a cursor: 44 px a cell, readable at arm's length. */
   .ct-viewstack {
-    width: 42px;
+    width: 50px;
   }
   .ct-viewstack__cell {
-    height: 36px;
+    height: 42px;
+    margin: 2px;
+    font-size: 17px;
+  }
+  .ct-viewstack__cell:nth-child(n + 3) {
+    font-size: 12px;
   }
   .ct-viewstack__recenter {
-    height: 36px;
+    height: 44px;
   }
 }

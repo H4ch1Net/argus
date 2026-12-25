@@ -5,7 +5,7 @@ import http from 'node:http';
 import { createRequestHandler } from '../lib/app.js';
 import { loadConfig } from '../lib/config.js';
 import { refuseForeign, originAllowed } from '../lib/guard.js';
-import { acceptClass } from '../lib/relay.js';
+import { acceptClass, sniffImage } from '../lib/relay.js';
 import { GOOGLE_TILES_FEED, googleTileUrl, handleGoogleTiles } from '../lib/tiles.js';
 import { createGovernor } from '../lib/governor.js';
 import { validBBox } from '../lib/ais.js';
@@ -196,4 +196,18 @@ test('websockets: a bad or oversized message ends that socket, not the proxy', a
   const again = await open();
   assert.equal(again.readyState, ws.WebSocket.OPEN);
   again.close();
+});
+
+test('an unnamed image is known by its bytes, a page is not one', () => {
+  const pad = Buffer.alloc(20);
+  assert.equal(
+    sniffImage(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), pad])),
+    'image/jpeg',
+  );
+  assert.equal(
+    sniffImage(Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), pad])),
+    'image/png',
+  );
+  assert.equal(sniffImage(Buffer.from('<!doctype html><script>')), null);
+  assert.equal(sniffImage(Buffer.from([0xff, 0xd8])), null);
 });

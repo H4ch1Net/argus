@@ -381,7 +381,7 @@ export const feeds = [
     cache: { ttlMs: 2 * MINUTE, staleMs: HOUR },
   },
   {
-    // Per the provider's documentation, not live-tested here.
+    // Checked Dec 2026: sends its JPEGs as application/octet-stream.
     id: 'lta-sg-img',
     imageOnly: true,
     baseUrl: 'https://images.data.gov.sg/api/traffic-images',

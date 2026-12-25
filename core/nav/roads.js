@@ -1,8 +1,8 @@
-// Which road the vehicle is on, and which street names to show: pure (no
+// Which road a vehicle is on, and which street names to show: pure (no
 // Cesium, no DOM), unit tested in roads.test.js. The roads are the basemap's
 // own named pieces (core/scene/vector/streets.js).
 
-import { angleDelta, bearingDeg } from './model.js';
+import { angleDiff, bearingDeg } from './geo.js';
 
 const M_PER_DEG = 111_195;
 /** A road counts as the one being driven within this distance... */
@@ -40,7 +40,7 @@ export function roadAt(pieces, car, current = null) {
     if (d > reach) continue;
     if (Number.isFinite(car.heading)) {
       const off = Math.abs(
-        angleDelta(car.heading, bearingDeg(p.a[0], p.a[1], p.b[0], p.b[1])),
+        angleDiff(car.heading, bearingDeg(p.a[0], p.a[1], p.b[0], p.b[1])),
       );
       if (Math.min(off, 180 - off) > ALONG_DEG) continue;
     }
