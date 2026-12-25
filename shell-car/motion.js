@@ -35,6 +35,8 @@ const ACCEL_S = 1;
 /** A turn seen between fixes carries on for a moment, within reason. */
 const MAX_TURN_DEG_S = 45;
 const TURN_S = 0.5;
+/** The GPS course is this far off now and then on a straight road. */
+const NOISE_DEG = 7;
 /** Farther than this off the route, the arrow leaves it (off-route, a parallel road). */
 const ROUTE_HOLD_M = 35;
 /** Standing, the arrow may creep back only when it overshot by more than this. */
@@ -137,16 +139,17 @@ export function createMotion() {
   return {
     fix(f) {
       const speed = Number.isFinite(f.speed) ? Math.max(0, f.speed) : 0;
-      const heading = Number.isFinite(f.heading) ? f.heading : (fix?.heading ?? 0);
+      let heading = Number.isFinite(f.heading) ? f.heading : (fix?.heading ?? 0);
       const dt = fix ? (f.t - fix.t) / 1000 : 0;
       let accel = 0;
       let turn = 0;
       if (dt > 0.2 && dt < 3) {
         accel = clamp((speed - fix.speed) / dt, -MAX_ACCEL, MAX_ACCEL);
         const by = angleDelta(fix.heading, heading);
-        // A few degrees are the GPS course's own noise, not a turn.
-        if (speed > 2 && Math.abs(by) > 8)
-          turn = clamp(by / dt, -MAX_TURN_DEG_S, MAX_TURN_DEG_S);
+        // A few degrees are the GPS course's own noise, not a turn: followed
+        // to the letter, the whole map would sway on a straight road.
+        if (Math.abs(by) < NOISE_DEG) heading = wrap360(fix.heading + by * 0.3);
+        else if (speed > 2) turn = clamp(by / dt, -MAX_TURN_DEG_S, MAX_TURN_DEG_S);
       }
       fix = { lat: f.lat, lon: f.lon, heading, speed, t: f.t, accel, turn };
     },

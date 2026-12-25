@@ -1106,3 +1106,50 @@ The owner changed the voice guardrail: driving, they cannot type, so spoken dest
 | Performance        | Real-Cesium harness, every car layer on, a 5-minute drive at 72 km/h: about 5 % main-thread busy after start, DOM and primitive counts flat, heap between 32 and 59 MB with no growth, no long tasks after start. Phone: about 2 % busy, heap flat near 27 MB; its WebView pauses in the background. Startup's long task is Cesium on software WebGL (Argus's own code is about 0.4 s). Network is mostly basemap tiles; Overpass and camera lists are fetched once per area |
 
 Verified in the harness: Google's request formats against the real car page and phone page with the real proxy and live search. Not verified: Android Auto and Gemini themselves delivering the intent (no car here). After the next drive, "navigate to ..." and "what's my ETA" will tell.
+
+## Phase O: round 12, a full pass over every domain (Android Auto first)
+
+The owner asked for every domain to be revamped and polished: performance, interface, the Android app, security, functionality. First on the list: "on the android auto app its very laggy and a lot of delay and isnt intuitive".
+
+### How it was measured
+
+Real CesiumJS in headless Chromium at the owner's car screen (991 x 480 px, 793 x 384 CSS), the real proxy with live feeds, a simulated drive along a real Los Angeles route: 50 km/h, a stop, corners, a fix a second that is 250 ms late and a few metres off, through the same calls the app makes. SwiftShader stands in for the GPU and is far slower than one, so frame pacing and main-thread time were measured with WebGL draw calls dropped, and GPU cost by comparing the same scene with a pass on and off.
+
+### Findings, car
+
+| Finding                                           | Evidence                                                                                                                                                                                                     |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The lag was designed in, not a slow phone         | Main thread 91 % idle on the drive, about 2 ms of work a frame. The follow view was capped at 12 to 20 updates a second inside a loop capped at 30, which beat against each other: frames 33 and 67 ms apart |
+| The arrow jumped with every fix                   | Each fix restarted the dead reckoning from its own position: 28 jumps over a metre in 25 s, up to 24.7 m, 10 of them backwards                                                                               |
+| Buttons were slow by design                       | RECENTER and the camera button ran a 2 s flight; zoom eased over more than a second                                                                                                                          |
+| Navigation waited for a count of traffic lights   | Route preview and every reroute waited for Overpass, up to 4 s (often busy: it answered 504 during these runs)                                                                                               |
+| WHERE TO answered OFFLINE in the first seconds    | The navigator was created after every menu and panel of the phone app, which the car never shows                                                                                                             |
+| The driver could not tell which road they were on | No street names at all, five kilometres across at 50 km/h                                                                                                                                                    |
+| Changing AVOID HWY by voice could end the route   | Planning again dropped the current route first; if no other was found, navigation stopped                                                                                                                    |
+| A parked start could show a black map             | The ground height came from a coarse tile, tens of kilometres off, and nothing asked again (found and fixed while testing this round)                                                                        |
+| Half of the fixed GPU cost was one unused feature | Order-independent translucency: three full-screen passes a frame, 9.6 to 4.7 ms on SwiftShader with an empty scene                                                                                           |
+
+### Car, before and after
+
+|                                          | Before                       | After                                 |
+| ---------------------------------------- | ---------------------------- | ------------------------------------- |
+| Frames drawn a second, driving           | 26                           | 54 (30 where nothing more would show) |
+| Frame gap, 95th percentile               | 67 ms                        | 33 ms                                 |
+| Jumps over 1 m between frames, in 25 s   | 28 (worst 24.7 m)            | 0 (worst 0.8 m)                       |
+| Backward steps                           | 10                           | 0                                     |
+| Drag: call to frame, and frames a second | 29 ms, 30                    | 13 ms, 60                             |
+| RECENTER                                 | 2 s                          | 0.65 s                                |
+| Zoom button while following, settled     | 0.67 s                       | 0.44 s                                |
+| Routes shown after picking a place       | router + up to 4 s           | 0.3 s                                 |
+| Leaving the route to the new one         | 3 fixes + router + up to 4 s | 3.2 s in all                          |
+
+What changed: `shell-car/motion.js` (the vehicle as a state of its own, along the route line while one is driven), `follow.js` (the camera, moved in the frame that draws it, with a pace that follows what is visible and steps down to an even 30 where 60 cannot be held), `streets.js` and `roads.js` (upright names from the basemap worker, the road being driven), `perf.js` (the drive's real figures, kept for Settings > CAR GPS > MAP), a driving zoom, `navigator.replan`, NEARBY in WHERE TO, one GPS source at a time (`CarLocationFeed.kt`), the first event of a gesture sent at once (`CarMapRenderer.kt`).
+
+Only the owner's car can confirm: the frame rate on the Adreno and through Android Auto's encoder (the MAP line will say), the feel of touch in the real car, and which GPS source wins there.
+
+### Phase plan
+
+1. Android Auto (above).
+2. Security: the proxy, the app's bridges, dependencies.
+3. Phone and desktop: frame pacing, startup, interface.
+4. Android app, feeds, documentation.

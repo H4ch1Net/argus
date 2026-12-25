@@ -76,6 +76,19 @@ test('at speed the arrow advances evenly: no jumps, never back, close to the tru
   assert.equal(back, 0);
 });
 
+test('the GPS course wavers a few degrees: the map does not sway with it', () => {
+  const m = createMotion();
+  let lo = 999;
+  let hi = -999;
+  drive(m, cruise, 40, (p, _t, s) => {
+    if (s < 5) return;
+    lo = Math.min(lo, p.heading);
+    hi = Math.max(hi, p.heading);
+  });
+  // The fixes themselves waver over 6 degrees.
+  assert.ok(hi - lo < 3.2, `swayed ${hi - lo} degrees`);
+});
+
 test('braking to a stop: it stops, and does not roll back', () => {
   const m = createMotion();
   const stop = straight((s) => {

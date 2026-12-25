@@ -149,21 +149,24 @@ permissions, asked once).
 
 ### Navigation
 
-- **WHERE TO** (top right) opens a search bar. Before you type it lists your
-  last five destinations; type (or speak, when the car allows no keyboard
+- **WHERE TO** (top right) opens a search bar. Before you type it lists
+  **NEARBY** (gas, EV charging, parking, restaurants, coffee, groceries: two
+  presses to the nearest ones), then HOME, WORK, your saved places and your
+  last destinations; type (or speak, when the car allows no keyboard
   while moving) and places near you appear, each with its distance and where
   it is. Tap one. A kind of place ("gas", "coffee", "parking", "EV
   charging", "pharmacy") lists the nearest of that kind, from the map's own
   OpenStreetMap data.
 - **Route preview:** up to three routes, fastest first, each with its time,
   distance, the roads it takes, its traffic delay and the traffic lights on
-  it; the map shows them (the selected one in white). **Avoid hwy** plans
+  it (the routes show at once, the lights a moment later); the map shows them
+  (the selected one in white). **Avoid hwy** plans
   again without highways and freeways, and stays as you set it. **Navigate**
   starts the route.
 - **On the route:** Android Auto's routing card shows the next maneuver
   (ctOS arrows), its distance and road, the one after, and the remaining
-  distance, time and arrival. The map follows closer in, keeps you in the
-  middle beside the card, and zooms in on the approach to a turn; the route
+  distance, time and arrival. The arrow stays on the route line, corners and
+  tunnels included, and the map zooms in on the approach to a turn; the route
   ahead is white, what you have driven grey. Off the route it plans
   again on its own. **End** stops; on arrival it ends by itself after a
   while. The car's cluster display, where it has one, gets the same steps.
@@ -219,18 +222,22 @@ reads `--`. The average needs your tank size: long-press the Argus icon,
 ### In the car
 
 - **The view:** follows you with your position (the white chevron) in the
-  middle of the part of the screen Android Auto leaves free, beside the turn
-  card while navigating; it does not jump when the buttons show or hide. The
+  middle, left to right, of the part of the screen Android Auto leaves free,
+  beside the turn card while navigating, and a little below its middle in the
+  heading-up views, so more of the road ahead shows. It moves evenly between
+  GPS positions and does not jump when the buttons show or hide. The
   camera button (top right) steps through **AUTO** (tilted, heading up),
   **2D** (flat, turning with the car, heading up) and **NORTH** (flat, north
-  up). All three zoom by themselves: about 1.8 km up when stopped, widening
-  to about 6.5 km at motorway speed, and closer before a turn. The choice is
-  remembered.
+  up). All three zoom by themselves: under a kilometre of streets across in
+  town, three to four at motorway speed, and closer before a turn. The choice
+  is remembered.
+- **Street names** stand upright whichever way the map is turned, highways by
+  their number; the road you are on shows beside the speed.
 - **Map buttons** (right side): pan, **RECENTER** (the crosshair), zoom in,
   zoom out. Zooming while following changes the follow distance until
   RECENTER; dragging switches to free look, and the map follows you again by
   itself after ten seconds without a touch once you are driving; RECENTER
-  flies back at once and puts you in the middle again.
+  brings it back in about half a second.
 - **LAYERS** (top right, beside WHERE TO and the camera button): the same
   layers as the phone, in six short groups so every one fits on any car
   screen: **TRAFFIC** (incidents, CHP, Waze, traffic flow, simulated traffic,
@@ -268,13 +275,13 @@ reads `--`. The average needs your tank size: long-press the Argus icon,
   own speedometer when Android Auto gives it, else the GPS; km/h, or mph
   where the phone's region uses it). It says **NO GPS** in red when no
   position has come for five seconds, rather than showing an old number.
-  Beside it, the selected contact and the nearest ones, **what is ahead
-  first** (within 60 degrees of your course, marked with a white edge), each
-  with range and an arrow showing where it lies on the map.
+  Beside it the road you are on, and above it one line: the selected contact,
+  or the nearest one, **what is ahead first** (within 60 degrees of your
+  course, marked with a white edge), with its range and an arrow showing where
+  it lies on the map.
 
-Driver-distraction rules shape the car screen: the map, the speed square and
-the nearest-contacts readout (two small rows, one on a route, none while
-you compare routes), plus Android Auto's own search, route and routing-card screens. No
+Driver-distraction rules shape the car screen: the map, the speed, the road
+and one line for the nearest contact (none while you compare routes), plus Android Auto's own search, route and routing-card screens. No
 video, no camera stills, and only critical notices (a missing proxy, say);
 feed errors stay on the phone.
 
@@ -287,17 +294,22 @@ draws, so the car version is built to stay light:
   lighting, atmosphere or stars, whatever the phone app is set to (the phone's
   choices, such as satellite imagery or photorealistic 3D tiles, never reach
   the car).
-- It renders only what changed. The follow view updates 20 times a second on
-  the move, 12 when creeping, and stops when you stop; standing still, GPS
-  wander is held still, so a parked car with no aircraft on draws nothing.
-  Aircraft move 8 times a second.
+- It renders only what shows: up to 60 frames a second through turns, zooms
+  and drags, 30 on a straight road (where 60 look the same), none standing
+  still. GPS wander is held, so a parked car with no aircraft on draws
+  nothing. Aircraft move 8 times a second. A phone that cannot hold 60 gets an
+  even 30 instead.
+- **Settings and keys**, **CAR GPS**, **MAP** keeps what the last drive really
+  achieved: frames a second drawn of those asked for, the car display's own
+  rate, late frames, the worst one, and how long a touch took to show. Send
+  that line along when something feels slow.
 - The render target is held to about 1.1 million pixels whatever the car's
   screen, so a wide or dense display costs no more than a small one.
 - Layers that load by area refetch when you have driven about a third of the
   view away (checked every 4 seconds), and not at all for GPS wander.
-- Drags and pinches reach the map once per display frame, and the map pauses
-  (no drawing, no polling, no location) whenever another app is in front on
-  the car screen.
+- A drag or pinch reaches the map at once, then at most once per display
+  frame. The map pauses (no drawing, no polling) whenever another app is in
+  front on the car screen; location keeps running.
 - The thermal ladder still applies: if frames slow down as the phone heats,
   the car lowers its resolution further.
 
@@ -363,6 +375,7 @@ page's own maneuver banner instead of Android Auto's card).
 | No position (NO FIX)                                      | Location permission for Argus, and the phone's location on. In the car the phone's GPS is used.                                                                                                                                                                                     |
 | Gemini says it cannot navigate with Argus                 | Make Argus the **Default navigation app** (phone Settings, Google, Gemini or Google Assistant), then ask again in the car.                                                                                                                                                          |
 | The car arrow stands still while driving                  | **Settings and keys**, **CAR GPS**: which sources sent positions, whether the service started, and FEED (restarts). Set Argus's battery use to **Unrestricted** (Android settings, Apps, Argus, Battery): Samsung's battery saver can hold location back. `adb logcat -s ArgusCar`. |
+| The car map stutters or answers late                      | **Settings and keys**, **CAR GPS**, the **MAP** line says what the drive achieved. LATE and WORST high with DISPLAY near 60: the phone is busy or hot (try fewer LAYERS). DISPLAY far under 60: Android is slowing the car display itself (battery saver, a very hot phone).        |
 | Argus crashes                                             | The next start says **LAST CRASH** on the boot screen; **Settings**, **LAST CRASH**, **COPY** has the trace. Native crashes: `adb logcat -b crash -d`.                                                                                                                              |
 | Globe says NO PROXY REACHABLE                             | A proxy address set in SETUP (for a proxy on another machine) overrides the phone's own: clear it there.                                                                                                                                                                            |
 | A key does not take effect                                | Long-press the icon, **Restart proxy** (OpenSky and AISStream load at start).                                                                                                                                                                                                       |
