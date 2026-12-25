@@ -1,5 +1,5 @@
 import { WebSocketServer, WebSocket } from 'ws';
-import { routeUpgrade } from './wsRoutes.js';
+import { WS_OPTIONS, routeUpgrade } from './wsRoutes.js';
 
 // Certificate Transparency firehose consumer (CT/BGP stage). Like the AIS and RIS
 // consumers, the proxy holds ONE upstream connection to a CertStream aggregator
@@ -39,7 +39,7 @@ export function attachCtWebsocket(
   { url = process.env.CT_STREAM_URL || DEFAULT_URL } = {},
 ) {
   // noServer + the shared upgrade router: several endpoints share one server.
-  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: true });
+  const wss = new WebSocketServer(WS_OPTIONS);
   routeUpgrade(httpServer, '/ws/ct', wss);
   const clients = new Set(); // { ws, queue }
 

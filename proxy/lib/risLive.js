@@ -1,5 +1,5 @@
 import { WebSocketServer, WebSocket } from 'ws';
-import { routeUpgrade } from './wsRoutes.js';
+import { WS_OPTIONS, routeUpgrade } from './wsRoutes.js';
 
 // Stateful RIPE RIS Live websocket consumer (BGP firehose). Like the AIS consumer,
 // the proxy holds ONE upstream connection and fans a bounded, SAMPLED stream out
@@ -37,7 +37,7 @@ export function risMessageToEvent(msg) {
 
 export function attachRisWebsocket(httpServer, { url = RIS_URL } = {}) {
   // noServer + the shared upgrade router: several endpoints share one server.
-  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: true });
+  const wss = new WebSocketServer(WS_OPTIONS);
   routeUpgrade(httpServer, '/ws/bgp', wss);
   const clients = new Set(); // { ws, queue }
 

@@ -5,7 +5,8 @@
 //
 // Messages in:  { type: 'init', template }
 //               { type: 'render', id, kind, z, x, y, size, pr }
-// Messages out: { id, bitmap } | { id, empty: true } | { id, error }
+//               { type: 'streets', id, x, y }
+// Messages out: { id, bitmap } | { id, empty: true } | { id, streets } | { id, error }
 
 import { createTileEngine } from './tiles.js';
 
@@ -18,6 +19,14 @@ self.onmessage = async (e) => {
       template: m.template,
       makeCanvas: (w, h) => new OffscreenCanvas(w, h),
     });
+    return;
+  }
+  if (m.type === 'streets') {
+    try {
+      self.postMessage({ id: m.id, streets: await engine.streets(m.x, m.y) });
+    } catch (err) {
+      self.postMessage({ id: m.id, error: String(err?.message || err) });
+    }
     return;
   }
   if (m.type !== 'render') return;

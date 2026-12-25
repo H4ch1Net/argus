@@ -152,6 +152,8 @@ export const feeds = [
     headers: UA,
     // Large groups (Starlink, active) take a while to arrive.
     timeoutMs: 30_000,
+    // Its first connection of the day often times out, the second answers.
+    retries: 1,
     cache: { ttlMs: 2 * HOUR, staleMs: 3 * 24 * HOUR },
   },
   {

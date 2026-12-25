@@ -11,9 +11,9 @@ import {
   courseFor,
   destination,
   distanceM,
-  followAltitude,
-  followFrameMs,
-  followPose,
+  ease,
+  followRange,
+  frameFps,
   aimFor,
   shortPlaceName,
   viewModeOf,
@@ -53,25 +53,20 @@ test('distance, bearing and destination agree', () => {
   assert.ok(q.lon < -179 && q.lon >= -180, `lon ${q.lon}`);
 });
 
-test('the follow view rises from 1.8 km to 6.5 km with speed', () => {
-  assert.equal(followAltitude(0), 1800);
-  assert.equal(followAltitude(NaN), 1800);
-  assert.equal(followAltitude(33), 6500);
-  assert.equal(followAltitude(60), 6500);
-  const mid = followAltitude(17.5);
-  assert.ok(mid > 3800 && mid < 4400, String(mid));
+test('the follow view opens with speed: close in town, wide on the motorway', () => {
+  const still = followRange(0);
+  assert.equal(followRange(NaN), still);
+  assert.ok(still >= 400 && still <= 900, String(still));
+  assert.ok(followRange(14) < 1400, 'streets still read at 50 km/h');
+  assert.equal(followRange(33), followRange(60));
+  assert.ok(followRange(33) > 2500 && followRange(33) < 4500);
+  near(followRange(0, 2), still * 2, 1e-9);
+  // However far the driver zooms, it stays a map.
+  assert.ok(followRange(0, 0.001) >= 150);
+  assert.ok(followRange(60, 1000) <= 50_000);
 });
 
-test('followPose follows the vehicle itself; the driver scales the zoom', () => {
-  const pose = followPose({ lat: 51.5, lon: -0.12, heading: 90, speed: 0 });
-  assert.equal(pose.pitch, -45);
-  assert.equal(pose.heading, 90);
-  // Eye 1.8 km up at 45 degrees: range is 1800 / sin 45.
-  near(pose.range, 1800 * Math.SQRT2, 1e-6);
-  // No look-ahead: the pose is on the vehicle (aimFor centres it on screen).
-  assert.equal(pose.lat, 51.5);
-  assert.equal(pose.lon, -0.12);
-  near(followPose({ lat: 0, lon: 0 }, { scale: 2 }).range, 3600 * Math.SQRT2, 1e-6);
+test('metresPerPixel: what a pixel of the view spans', () => {
   // A 60 degree view 2 km out spans 2309 m: 1.5 m a pixel on a 1536 px canvas.
   near(
     metresPerPixel(2000, Math.PI / 3, 1536, 576),
@@ -85,21 +80,20 @@ test('followPose follows the vehicle itself; the driver scales the zoom', () => 
   );
 });
 
+test('ease closes the gap alike whatever the frame rate', () => {
+  let a = 0;
+  let b = 0;
+  for (let i = 0; i < 60; i += 1) a = ease(a, 10, 1 / 60, 0.3);
+  for (let i = 0; i < 20; i += 1) b = ease(b, 10, 1 / 20, 0.3);
+  near(a, b, 1e-9);
+  assert.ok(a > 9.5 && a < 10);
+});
+
 test('AUTO is tilted and heading up, 2D flat and heading up, NORTH flat and north up', () => {
-  const fix = { lat: 51.5, lon: -0.12, heading: 90, speed: 0 };
-  const north = followPose(fix, { mode: 'north' });
-  assert.equal(north.pitch, -90);
-  assert.equal(north.heading, 0);
-  near(north.range, 1800, 1e-6);
+  assert.deepEqual(VIEW_MODES.auto, { label: 'AUTO', pitch: -45, headingUp: true });
   // A degree short of straight down, so the camera keeps its heading.
-  const flat = followPose(fix, { mode: '2d' });
-  assert.equal(flat.pitch, -89);
-  assert.equal(flat.heading, 90);
-  for (const mode of ['auto', '3d', 'nope', undefined]) {
-    const p = followPose(fix, { mode });
-    assert.equal(p.pitch, -45);
-    assert.equal(p.heading, 90);
-  }
+  assert.deepEqual(VIEW_MODES['2d'], { label: '2D', pitch: -89, headingUp: true });
+  assert.deepEqual(VIEW_MODES.north, { label: 'NORTH', pitch: -90, headingUp: false });
   assert.equal(nextViewMode('auto'), '2d');
   assert.equal(nextViewMode('2d'), 'north');
   assert.equal(nextViewMode('north'), 'auto');
@@ -200,11 +194,13 @@ test('carResolutionScale holds a car display to its pixel budget', () => {
   near(carResolutionScale(400, 200, 2) * 2, 1.25, 1e-9);
 });
 
-test('followFrameMs: 20 updates a second moving or turning, 12 creeping', () => {
-  near(followFrameMs(25), 50, 1e-9);
-  near(followFrameMs(1, 10), 50, 1e-9);
-  near(followFrameMs(1, 0.5), 1000 / 12, 1e-9);
-  near(followFrameMs(NaN), 1000 / 12, 1e-9);
+test('frameFps: 60 through turns, zooms and fast ground, 30 straight on, 20 creeping', () => {
+  assert.equal(frameFps({ pxPerS: 12 }), 30);
+  assert.equal(frameFps({ pxPerS: 12, turnDegPerS: 20 }), 60);
+  assert.equal(frameFps({ pxPerS: 12, zoomPerS: 0.5 }), 60);
+  assert.equal(frameFps({ pxPerS: 80 }), 60);
+  assert.equal(frameFps({ pxPerS: 1 }), 20);
+  assert.equal(frameFps({}), 20);
 });
 
 test('isParkedJitter holds the view still for GPS wander, not for driving', () => {

@@ -562,15 +562,22 @@ function austinHeading(r) {
   );
 }
 
-/** Austin: Socrata rows.json { meta.view.columns, data: [[...]] }, TURNED_ON only. */
+/**
+ * Austin, TURNED_ON only: Socrata's records ([{ camera_id, ... }]), or the
+ * older rows.json ({ meta.view.columns, data: [[...]] }).
+ */
 function parseAustin(payload) {
   const columns = list(payload?.meta?.view?.columns);
-  if (!columns.length) return [];
+  const records = Array.isArray(payload)
+    ? payload.filter((r) => r && typeof r === 'object')
+    : columns.length
+      ? list(payload?.data)
+          .filter(Array.isArray)
+          .map((row) => rowToRecord(row, columns))
+      : [];
   const out = [];
   const seen = new Set();
-  for (const row of list(payload?.data)) {
-    if (!Array.isArray(row)) continue;
-    const r = rowToRecord(row, columns);
+  for (const r of records) {
     const id = austinCameraId(r);
     if (!id || seen.has(id)) continue;
     // DESIRED, REMOVED and VOID rows never serve a frame. A missing column

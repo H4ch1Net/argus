@@ -331,6 +331,24 @@ async function setupScene(app, splash) {
   const recentPlaces = createRecents(placesStorage);
   const placesSource = async () => placesStore.list().map(placeToNormalized);
 
+  // The navigator (core/nav/navigator.js), before the layers and the menus:
+  // WHERE TO in the car can be pressed the moment the map shows.
+  const [{ createNavigator }, navMock] = await Promise.all([
+    import('./core/nav/navigator.js'),
+    !proxyClient && dev ? import('./core/nav/mockProxy.js') : null,
+  ]);
+  app.nav = createNavigator({
+    proxyClient: proxyClient ?? navMock?.createNavMockProxy() ?? null,
+    hasFeed: (id) => Boolean(proxyClient && feedConfigured(health, id)),
+    places: placesStore,
+    recents: recentPlaces,
+    log: (e) => {
+      console.warn(`[argus] nav: ${e.title}${e.body ? `: ${e.body}` : ''}`);
+      app.logs?.add?.(e);
+    },
+  });
+  app.setNavigator?.(app.nav); // the car's
+
   // Keyed sources inside a layer (Windy, NPS, WSDOT, 511 states): offered only
   // when the proxy reports the feed configured (its key is set).
   const keyed = (id) => Boolean(health && feedConfigured(health, id));
@@ -1768,6 +1786,7 @@ async function setupScene(app, splash) {
   // street level with buildings. Without it (no proxy, or the tile set cannot
   // be reached) they fall back to the Esri dark canvas and reference labels.
   let vectorFailed = null; // set once imagery and labels exist
+  let vectorDown = false;
   if (proxyClient && (!health || feedConfigured(health, 'openfreemap-tiles'))) {
     const [{ createVectorBasemap }, { VectorTileImageryProvider }, { setVectorBasemap }] =
       await Promise.all([
@@ -1786,6 +1805,7 @@ async function setupScene(app, splash) {
         body: `${err?.message || err}; using the Esri dark canvas instead`,
       });
       setVectorBasemap(null);
+      vectorDown = true;
       vectorFailed?.();
     });
   }
@@ -1795,14 +1815,59 @@ async function setupScene(app, splash) {
   const imagery = createImageryController(app.viewer, { mono: true });
   const settings = app.settings;
   const savedImagery = settings?.get('imagery') ?? 'auto';
-  if (car) imagery.set('dark');
-  else if (savedImagery !== 'auto') imagery.set(savedImagery);
+  if (car) {
+    imagery.set('dark');
+    splash?.done(); // the map is there: the layers fill in on it
+  } else if (savedImagery !== 'auto') imagery.set(savedImagery);
   else if (capable) imagery.set('dark');
   const labels = createLabelsController(app.viewer, { imagery });
   vectorFailed = () => {
     if (imagery.current() === 'dark') imagery.reload();
     labels.refresh();
   };
+
+  // Street names: close to the ground they are drawn on the screen, upright
+  // whichever way the map is turned (core/scene/streetNames.js; the car has
+  // its own). Without the vector basemap, or from higher up, the label tiles.
+  let streetNames = null;
+  const STREETS_BELOW_M = 4500;
+  const eyeHeight = () => app.viewer.camera.positionCartographic.height;
+  if (!car && app.basemap) {
+    const { createStreetNames } = await import('./core/scene/streetNames.js');
+    streetNames = createStreetNames(app.viewer, {
+      basemap: () => app.basemap,
+      car: () => followFix() ?? osm.middle(),
+      range: eyeHeight,
+      terrain: true,
+      near: () => !vectorDown && eyeHeight() < STREETS_BELOW_M,
+      clear: () => {
+        const i = overlay.geometry();
+        return [
+          [0, 0, i.w, i.insets.top],
+          [0, i.h - i.insets.bottom, i.w, i.h],
+          [0, 0, i.insets.left, i.h],
+          [i.w - i.insets.right, 0, i.w, i.h],
+        ];
+      },
+    });
+    setInterval(() => !document.hidden && streetNames.update(), 1000);
+  }
+  let streetsOn = !car;
+  const setStreetNames = (on) => {
+    streetsOn = on;
+    streetNames?.setOn(on);
+    syncStreets();
+  };
+  // The label tiles' own street names only where the ones above do not reach.
+  const syncStreets = () => {
+    const want =
+      streetsOn && (!streetNames || vectorDown || eyeHeight() >= STREETS_BELOW_M);
+    if (labels.get('roads') !== want) labels.set('roads', want);
+  };
+  if (!car) {
+    app.viewer.camera.moveEnd.addEventListener(syncStreets);
+    syncStreets();
+  }
 
   const terrain = createTerrainController(app.viewer, {
     proxyBase: proxyBase || null,
@@ -1892,7 +1957,8 @@ async function setupScene(app, splash) {
     roads: createSwitch({
       label: 'Street names',
       title: 'Roads and street names from map tiles',
-      onToggle: (on) => labels.set('roads', on),
+      on: true,
+      onToggle: (on) => setStreetNames(on),
     }),
   };
   viewParts.map.push(
@@ -2552,28 +2618,14 @@ async function setupScene(app, splash) {
   // the desktop and the phone. With no proxy, a dev session plans on the
   // labelled demo routes. TOOLS > ROUTE is the same trip from the menu.
   const { alongRoute } = await import('./core/route/osrm.js');
-  const [{ createNavigator }, { createNavView }, { createFixSource }, navMock] =
-    await Promise.all([
-      import('./core/nav/navigator.js'),
-      import('./core/nav/view.js'),
-      import('./core/nav/fixSource.js'),
-      !proxyClient && dev ? import('./core/nav/mockProxy.js') : null,
-    ]);
-  app.nav = createNavigator({
-    proxyClient: proxyClient ?? navMock?.createNavMockProxy() ?? null,
-    hasFeed: (id) => Boolean(proxyClient && feedConfigured(health, id)),
-    places: placesStore,
-    recents: recentPlaces,
-    log: (e) => {
-      console.warn(`[argus] nav: ${e.title}${e.body ? `: ${e.body}` : ''}`);
-      app.logs?.add?.(e);
-    },
-  });
+  const [{ createNavView }, { createFixSource }] = await Promise.all([
+    import('./core/nav/view.js'),
+    import('./core/nav/fixSource.js'),
+  ]);
   let navUi = null;
   // The car draws its own route (shell-car/routeView.js: framed beside Android
   // Auto's lists, looking ahead along the road) and feeds the navigator its
-  // fixes: it takes the navigator, and no second route view.
-  if (app.shell === 'car') app.setNavigator?.(app.nav);
+  // fixes: no second route view there.
   app.navView =
     app.shell === 'car'
       ? null
@@ -3263,7 +3315,7 @@ async function setupScene(app, splash) {
       labels: {
         cities: overlay.options().cities,
         places: labels.get('places'),
-        roads: labels.get('roads'),
+        roads: streetsOn,
       },
       track: tk ? { layer: tk, id: String(t.id) } : undefined,
     });
@@ -3375,6 +3427,7 @@ async function setupScene(app, splash) {
     }
     for (const [k, on] of Object.entries(shared.labels ?? {})) {
       if (k === 'cities') overlay.setOptions({ cities: on });
+      else if (k === 'roads') setStreetNames(on);
       else labels.set(k, on);
       labelSwitches[k]?.set(on);
     }

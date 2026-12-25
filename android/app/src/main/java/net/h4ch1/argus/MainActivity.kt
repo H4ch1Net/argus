@@ -508,6 +508,10 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun version(): String = BuildConfig.VERSION_NAME
 
+        /** What the SETUP tab signs its key changes with (NodeRuntime.setupToken). */
+        @JavascriptInterface
+        fun setupToken(): String = NodeRuntime.setupToken
+
         /** The place handed over by Gemini or a geo: link, once ({"kind","uri"}), or null. */
         @JavascriptInterface
         fun takeGeoIntent(): String? = pendingGeoIntent.getAndSet(null)

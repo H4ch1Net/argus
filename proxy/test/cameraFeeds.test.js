@@ -23,7 +23,7 @@ function allowed(id, subpath, search = '') {
   return pathOk && (!f.allowQuery || f.allowQuery(target.searchParams));
 }
 
-test('every camera feed is keyless, named, path- and query-pinned', async () => {
+test('every camera feed is keyless (but Ontario), named, path- and query-pinned', async () => {
   const { feeds } = await import('../feeds.js');
   assert.equal(validateFeeds(feeds), feeds);
   for (const id of [
@@ -47,7 +47,8 @@ test('every camera feed is keyless, named, path- and query-pinned', async () => 
   for (const f of cameraFeeds) {
     assert.ok(f.allowPaths?.length, `${f.id} has a path allowlist`);
     assert.equal(typeof f.allowQuery, 'function', `${f.id} pins its query`);
-    assert.equal(f.inject, undefined, `${f.id} needs no key`);
+    if (f.id === 'on511') assert.equal(f.inject[0].secret, 'ON511_KEY');
+    else assert.equal(f.inject, undefined, `${f.id} needs no key`);
     assert.equal(f.auth, undefined);
     assert.match(f.headers['user-agent'], /^Argus\/.+github\.com/);
     assert.ok(f.governor?.ratePerMinute > 0, `${f.id} is rate-governed`);
@@ -85,9 +86,9 @@ test('catalogue feeds reach their one document with its one query', () => {
     false,
   );
   assert.equal(allowed('txdot', '/GetCctvSnapshotByIcdId', '?districtCode=AUS'), false);
-  assert.ok(allowed('austin', '/b4k4-adkb/rows.json', '?accessType=DOWNLOAD'));
-  assert.equal(allowed('austin', '/b4k4-adkb/rows.json'), false);
-  assert.equal(allowed('austin', '/other/rows.json', '?accessType=DOWNLOAD'), false);
+  assert.ok(allowed('austin', '/b4k4-adkb.json', '?$limit=5000'));
+  assert.equal(allowed('austin', '/b4k4-adkb.json'), false);
+  assert.equal(allowed('austin', '/other.json', '?$limit=5000'), false);
   assert.ok(allowed('tarktee', '/roadCameraLocations'));
   assert.ok(allowed('tarktee', '/roadCameraImages'));
   assert.equal(allowed('tarktee', '/roadWeather'), false);

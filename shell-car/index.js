@@ -10,28 +10,20 @@ import {
 import {
   CAR_LAYER_KEYS,
   VIEW_MODES,
-  aimFor,
-  angleDelta,
   carResolutionScale,
   clamp,
   courseFor,
-  destination,
-  followFrameMs,
-  followPose,
   formatDistance,
   isParkedJitter,
   layerCode,
-  lerp,
   nearestContacts,
   planLayerClicks,
   shouldResumeFollow,
   speedBetween,
   unitsForLocale,
-  viewModeOf,
   wrap360,
 } from './model.js';
 import {
-  bearingAlong,
   createNavGate,
   drivingSideFor,
   indexRoute,
@@ -47,7 +39,11 @@ import {
   vehicleChip,
   vehicleView,
 } from './vehicle.js';
+import { createFollowView } from './follow.js';
+import { createMotion } from './motion.js';
+import { createPerf } from './perf.js';
 import { createRouteView } from './routeView.js';
+import { createStreetNames } from '../core/scene/streetNames.js';
 import { createNavBanner, createVehicleWidget } from './panels.js';
 import { createSharedLayers } from '../core/share/session.js';
 import { decodeShareHash } from '../core/share/state.js';
@@ -63,12 +59,16 @@ import './shell.css';
 // Car shell (Android Auto). The Android app draws this page on the car display
 // (android/.../car/CarMapRenderer.kt) and drives it through window.argusCar:
 // gestures from the car's screen, the phone's location, and the car's LAYERS
-// and AUTO / NORTH buttons. The view follows the vehicle as a GPS app does,
-// the vehicle in the middle of the part of the screen Android Auto leaves
-// free: AUTO (tilted, heading up) or NORTH (flat, north up), 1.8 to 6.5 km up
-// by speed and closer before a turn; a drag looks round the map and, once the
-// driver lets it be for ten seconds on the move, it follows again (RECENTER
-// at once).
+// and camera buttons. The view follows the vehicle as a GPS app does: AUTO
+// (tilted, heading up), 2D (flat, heading up) or NORTH (flat, north up), about
+// a kilometre of streets across in town and wider with speed, closer before a
+// turn; a drag looks round the map and, once the driver lets it be for ten
+// seconds on the move, it follows again (RECENTER at once).
+//
+// Smoothness: fixes come once a second, late and a few metres off. motion.js
+// turns them into a vehicle that moves evenly (and along the route while one
+// is driven); follow.js moves the camera in the same frame that draws it.
+//
 // Driver-distraction rules shape the UI: the map, a small speed readout
 // (SPEED in the car's LAYERS list hides it), the nearest contacts ahead and
 // the tracking boxes; no menus, no text entry, no video. Main still mounts its components;
@@ -79,9 +79,10 @@ import './shell.css';
 // car's LAYERS list changes the same shared set.
 //
 // It draws on the phone's GPU beside whatever the phone draws, so it renders
-// only what changed: the follow view updates 12 to 20 times a second while
-// the vehicle moves and stops when it stands (GPS wander is held still), the
-// render target is held to a pixel budget, and moving layers tick slowly.
+// only what shows: up to 60 frames a second through turns, zooms and drags, 30
+// on a straight road, none standing still (GPS wander is held). perf.js
+// measures what the phone really keeps up and the app keeps it for Settings >
+// CAR GPS.
 //
 // It is also the car's GPS: the Android Auto screens (search, route preview,
 // the routing card) ask this page through the same bridge to search, plan and
@@ -95,8 +96,6 @@ import './shell.css';
 // it, and a drag on the globe leaves follow mode), which is how to try it
 // without a car; there the page shows its own maneuver banner.
 
-const EASE_S = 0.35; // how quickly the follow view settles on a new fix
-const DEAD_RECKON_S = 2; // carry a fix forward along its course this long
 // Moving layers (aircraft) tick this often in the car: enough to see them
 // move, a third of the frames a phone spends on them.
 const CAR_ANIMATION_FPS = 8;
@@ -169,6 +168,7 @@ export async function mountShell(root, bootOpts = {}) {
     search: (query, reqId) =>
       ctl ? ctl.search(query, reqId) : notReady('searchResults', String(reqId ?? '')),
     preview: (place, opts) => (ctl ? ctl.preview(place, opts) : notReady('routes', opts)),
+    replan: (opts) => (ctl ? ctl.replan(opts) : notReady('routes', opts)),
     selectRoute: (id) => ctl?.selectRoute(id),
     navigate: (routeId) => ctl?.navigate(routeId),
     stopNav: () => ctl?.stopNav(),
@@ -220,7 +220,11 @@ export async function mountShell(root, bootOpts = {}) {
         window.innerHeight || 720,
         dpr,
       ),
-      targetFrameRate: 30,
+      // No cap: Cesium's own compares display frames to the interval with a
+      // plain "longer than", and drops every frame that comes a hair early.
+      // The follow view paces itself (follow.js), everything else draws only
+      // what changed.
+      targetFrameRate: undefined,
       animationFps: CAR_ANIMATION_FPS,
     },
   });
@@ -238,6 +242,14 @@ export async function mountShell(root, bootOpts = {}) {
   const speedUnit = h('span.car-speedo__unit', {}, units === 'imperial' ? 'MPH' : 'KM/H');
   const speedo = h('div.car-speedo', { role: 'status' }, speedValue, speedUnit);
   const readout = h('div.car-readout', { hidden: true });
+  // The road being driven, beside the speed.
+  const roadChip = h('div.car-road', { hidden: true });
+  const bottomLeft = h(
+    'div.car-bottomleft',
+    {},
+    readout,
+    h('div.car-bottomrow', {}, speedo, roadChip),
+  );
   const notify = h('div.car-notify');
   // The own-position marker: the icon chosen in SETTINGS (core/ui/selfIcons.js),
   // the same one the phone's globe draws; main hands it over (setSelfIcon).
@@ -257,14 +269,11 @@ export async function mountShell(root, bootOpts = {}) {
   const banner = createNavBanner({ units });
   const vehicleWidget = createVehicleWidget();
   const topLeft = h('div.car-topleft', {}, inApp ? null : banner.el, vehicleWidget.el);
-  hud.append(topLeft, speedo, readout, notify, marker);
+  hud.append(topLeft, bottomLeft, notify, marker);
 
   // ---------------------------------------------------------------- state
   let fix = null; // { lat, lon, heading, speed, accuracy, t }
   let fromApp = false;
-  let following = true;
-  let rangeScale = 1;
-  let viewMode = 'auto';
   let speedoOn = true; // the car's LAYERS list: SPEED
   let overlay = null;
   let summary = null;
@@ -275,167 +284,38 @@ export async function mountShell(root, bootOpts = {}) {
   let nav = null; // the navigator (setNavigator)
   let navState = null; // its latest NavState
   let preview = null; // { routes, selectedId, dest } while the host previews routes
-  let drive = null; // { route, ix, dest, at, atT } while following a route
+  let drive = null; // { route, ix, dest, at } while following a route
   let carInfo = null; // the car's own data (setCarInfo)
   let carInfoAt = 0;
   let vehicleInfoOn = true; // the car's LAYERS list: VEHICLE INFO
   let touchedAt = 0; // the driver's last drag, pinch or tap on the map
 
   // ------------------------------------------------------------ following
-  const view = { lat: 0, lon: 0, heading: 0, pitch: VIEW_MODES.auto.pitch, range: 0 };
-  let viewSet = false;
-  let acquiringUntil = 0;
-  let raf = 0;
-  let lastTick = 0;
-  const hpr = new Cesium.HeadingPitchRange();
-  const carto = new Cesium.Cartographic();
-  const centre = new Cesium.Cartesian3();
+  const motion = createMotion();
+  const follow = createFollowView(viewer, {
+    motion,
+    anchor: () => middle(),
+    turnZoom: () =>
+      drive && navState?.status === 'navigating'
+        ? navZoom(navState.progress?.distanceToStepM, fix?.speed)
+        : 1,
+  });
+  const perf = createPerf(scene, {
+    active: () => follow.on && (fix?.speed ?? 0) > 2,
+    asked: () => follow.fps,
+    held: () => follow.pace.held,
+  });
 
-  function predicted(now) {
-    const dt = clamp((now - fix.t) / 1000, 0, DEAD_RECKON_S);
-    const ahead = dt * (fix.speed || 0);
-    return ahead > 0.5 ? destination(fix.lat, fix.lon, fix.heading, ahead) : fix;
-  }
-
-  function applyView() {
-    Cesium.Cartographic.fromDegrees(view.lon, view.lat, 0, carto);
-    const ground = scene.globe.getHeight(carto) ?? 0;
-    Cesium.Cartesian3.fromDegrees(
-      view.lon,
-      view.lat,
-      ground,
-      Cesium.Ellipsoid.WGS84,
-      centre,
-    );
-    hpr.heading = Cesium.Math.toRadians(view.heading);
-    hpr.pitch = Cesium.Math.toRadians(view.pitch);
-    hpr.range = view.range;
-    cam.lookAt(centre, hpr);
-    cam.lookAtTransform(Cesium.Matrix4.IDENTITY);
-    scene.requestRender();
-  }
-
-  function startFollow() {
-    if (!raf && following && fix) raf = requestAnimationFrame(tick);
-  }
-
-  const settledOn = (target) =>
-    Math.abs(view.lat - target.lat) < 1e-6 &&
-    Math.abs(angleDelta(view.lon, target.lon)) < 1e-6 &&
-    Math.abs(angleDelta(view.heading, target.heading)) < 0.05 &&
-    Math.abs(view.pitch - target.pitch) < 0.05 &&
-    Math.abs(view.range - target.range) < 1;
-
-  // Navigating: where the vehicle is along the route, carried forward since
-  // the last nav update at its speed, for the heading at a crawl and the zoom.
-  function routeAlong(now) {
-    if (!drive?.at) return null;
-    const moved = clamp((now - drive.atT) / 1000, 0, DEAD_RECKON_S) * (fix.speed || 0);
-    return drive.at.along + moved;
-  }
-
-  function tick(t) {
-    raf = 0;
-    if (!following || !fix) return;
-    const now = performance.now();
-    const pos = predicted(now);
-    const along = routeAlong(now);
-    let heading = fix.heading;
-    let scale = rangeScale;
-    if (along !== null) {
-      // GPS course is noise at a crawl: steer by the road instead.
-      if (!((fix.speed || 0) > 3)) heading = bearingAlong(drive.ix, along) ?? heading;
-      // Closer before a turn, wider on the open road (the automatic zoom).
-      scale *= navZoom(navState?.progress?.distanceToStepM, fix.speed);
-    }
-    const target = followPose(
-      { lat: pos.lat, lon: pos.lon, heading, speed: fix.speed },
-      { scale, mode: viewMode },
-    );
-    // The vehicle in the middle of what the host leaves free (its routing
-    // card and buttons cover the sides): aim the camera so it projects there.
-    const c = middle();
-    const aim = aimFor(target, {
-      heading: target.heading,
-      pitch: target.pitch,
-      range: target.range,
-      fov: cam.frustum?.fov,
-      width: scene.canvas.clientWidth,
-      height: scene.canvas.clientHeight,
-      x: c.x,
-      y: c.y,
-    });
-    if (aim) {
-      target.lat = aim.lat;
-      target.lon = aim.lon;
-    }
-    // 20 updates a second on the move or in a turn, 12 when creeping.
-    const frameMs = followFrameMs(
-      fix.speed,
-      viewSet ? angleDelta(view.heading, target.heading) : 0,
-    );
-    if (t - lastTick < frameMs) {
-      raf = requestAnimationFrame(tick);
-      return;
-    }
-    const dt = lastTick ? Math.min(0.5, (t - lastTick) / 1000) : frameMs / 1000;
-    lastTick = t;
-    if (!viewSet) {
-      // First fix: fly in from wherever the globe is, then follow.
-      Object.assign(view, target);
-      viewSet = true;
-      acquiringUntil = now + 2100;
-      controls.flyAround({
-        longitude: target.lon,
-        latitude: target.lat,
-        range: target.range,
-        heading: target.heading,
-        pitch: target.pitch,
-        duration: 2,
-      });
-    } else if (now >= acquiringUntil && !settledOn(target)) {
-      // Only a view that is still on its way moves the camera: once it rests
-      // on the target, nothing renders and nothing refetches until the next
-      // real change.
-      // The turn, tilt and zoom ease; the aim does not: it is worked out
-      // again for the eased view, so the vehicle stays in the middle of the
-      // free area through a turn instead of swinging round it.
-      const k = 1 - Math.exp(-dt / EASE_S);
-      view.heading = wrap360(view.heading + angleDelta(view.heading, target.heading) * k);
-      view.pitch = lerp(view.pitch, target.pitch, k);
-      view.range = lerp(view.range, target.range, k);
-      const held = aimFor(pos, {
-        heading: view.heading,
-        pitch: view.pitch,
-        range: view.range,
-        fov: cam.frustum?.fov,
-        width: scene.canvas.clientWidth,
-        height: scene.canvas.clientHeight,
-        x: c.x,
-        y: c.y,
-      });
-      view.lat = held?.lat ?? lerp(view.lat, target.lat, k);
-      view.lon =
-        held?.lon ?? wrap360(view.lon + angleDelta(view.lon, target.lon) * k + 180) - 180;
-      applyView();
-    }
-    if (!settledOn(target) || (fix.speed || 0) > 0.3 || now < acquiringUntil) {
-      raf = requestAnimationFrame(tick);
-    } else {
-      lastTick = 0;
-    }
-  }
-
-  function setFollowing(on) {
-    following = Boolean(on);
-    if (!following) {
-      cancelAnimationFrame(raf);
-      raf = 0;
-      lastTick = 0;
-      acquiringUntil = 0;
+  function setFollowing(on, opts) {
+    if (on) {
+      cancelAnimationFrame(panRaf);
+      cam.cancelFlight();
+      follow.follow(opts);
+    } else if (follow.on) {
+      cam.cancelFlight();
+      follow.release();
     }
     refreshStatus();
-    startFollow();
   }
 
   // ------------------------------------------------------- free-look input
@@ -445,6 +325,8 @@ export async function mountShell(root, bootOpts = {}) {
     win.y = y;
     return cam.pickEllipsoid(win, scene.globe.ellipsoid, result);
   };
+  // The middle of the part Android Auto leaves free: where the vehicle sits in
+  // every view (the owner: centring means the icon is in the centre).
   const middle = () => ({
     x: insets.left + (scene.canvas.clientWidth - insets.left - insets.right) / 2,
     y: insets.top + (scene.canvas.clientHeight - insets.top - insets.bottom) / 2,
@@ -470,7 +352,9 @@ export async function mountShell(root, bootOpts = {}) {
   function pan(dx, dy, ms = 0) {
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
     touchedAt = performance.now() + Math.max(0, ms || 0);
-    setFollowing(false);
+    perf.input();
+    if (follow.on) setFollowing(false);
+    else cam.cancelFlight();
     cancelAnimationFrame(panRaf);
     if (!(ms > 0)) return panBy(dx, dy);
     // A fling: glide the distance out with an ease-out.
@@ -490,18 +374,46 @@ export async function mountShell(root, bootOpts = {}) {
   function zoom(factor, x, y) {
     if (!Number.isFinite(factor) || factor <= 0) return;
     touchedAt = performance.now();
-    if (following) {
+    perf.input();
+    // A pinch comes with a point and moves at once; a button without one, and
+    // glides there.
+    const pinch = Number.isFinite(x) && Number.isFinite(y);
+    if (follow.on) {
       // Zooming while following changes the follow range, not the camera.
-      rangeScale = clamp(rangeScale / factor, 0.15, 6);
-      startFollow();
+      follow.zoom(factor, { now: pinch });
+      scene.requestRender();
       return;
     }
+    cam.cancelFlight();
+    if (pinch) return zoomBy(factor, x, y);
     const c = middle();
-    const target =
-      pickGround(Number.isFinite(x) ? x : c.x, Number.isFinite(y) ? y : c.y, a) ??
-      pickGround(c.x, c.y, a);
+    glideZoom(factor, c.x, c.y);
+  }
+
+  let zoomLeft = 0; // ln of the zoom a button still has to give
+  let zoomAt = null;
+  function glideZoom(factor, x, y) {
+    zoomLeft += Math.log(factor);
+    if (zoomAt) return;
+    zoomAt = { x, y, t: performance.now() };
+    const step = () => {
+      const now = performance.now();
+      const part = zoomLeft * (1 - Math.exp(-(now - zoomAt.t) / 70));
+      const done = follow.on || Math.abs(zoomLeft) < 0.004;
+      zoomAt.t = now;
+      if (!follow.on) zoomBy(Math.exp(done ? zoomLeft : part), zoomAt.x, zoomAt.y);
+      zoomLeft = done ? 0 : zoomLeft - part;
+      if (done) zoomAt = null;
+      else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  function zoomBy(factor, x, y) {
+    const c = middle();
+    const target = pickGround(x, y, a) ?? pickGround(c.x, c.y, a);
     if (!target) {
-      controls.zoomStep(factor > 1 ? 1 : -1);
+      controls.zoomStep(factor > 1 ? 1 : -1, Math.min(0.4, Math.abs(1 - 1 / factor)));
       return;
     }
     Cesium.Cartesian3.subtract(target, cam.positionWC, toward);
@@ -560,15 +472,13 @@ export async function mountShell(root, bootOpts = {}) {
     const fresh = fix && now - fix.t < FIX_STALE_MS;
     if (
       shouldResumeFollow({
-        following,
+        following: follow.on,
         speed: fresh ? fix.speed : NaN,
         idleMs: now - touchedAt,
         busy: Boolean(preview),
       })
-    ) {
-      viewSet = false;
+    )
       setFollowing(true);
-    }
   }
 
   // ------------------------------------------------------------- location
@@ -611,9 +521,14 @@ export async function mountShell(root, bootOpts = {}) {
       next.lon = fix.lon;
       next.speed ??= 0;
     }
+    // A source without a speed: the car's own speedometer, else what the last
+    // two positions say.
+    if (next.speed === null && carInfo && performance.now() - carInfoAt < 3000)
+      next.speed = Number.isFinite(carInfo.speedMps) ? carInfo.speedMps : null;
     if (next.speed === null) next.speed = speedBetween(fix, next);
     next.heading = courseFor(fix, next);
     fix = next;
+    motion.fix(fix);
     const fixOut = {
       lat: fix.lat,
       lon: fix.lon,
@@ -641,10 +556,9 @@ export async function mountShell(root, bootOpts = {}) {
     }
     refreshStatus();
     maybeResume(performance.now());
-    startFollow();
-    // In free look nothing renders while the map rests: the chevron is moved
-    // to the new fix on its own (placeMarker), not left where it was.
-    if (!following) placeMarker();
+    streets.update();
+    follow.wake();
+    markerAwake = true;
   }
 
   // Fallback when the app pushes nothing (a browser, or an older app build).
@@ -671,15 +585,18 @@ export async function mountShell(root, bootOpts = {}) {
     );
   }, GEO_FALLBACK_MS);
 
-  // The own-position chevron, kept on the vehicle: after every frame while
-  // the view moves, and in free look (where the map rests and nothing
-  // renders) on every fix and a few times a second while the vehicle moves,
-  // carried forward along its course between fixes. Only the projection is
+  // The own-position chevron, kept on the vehicle: with every frame while the
+  // view moves, and in free look (where the map rests and nothing renders)
+  // thirty times a second while the vehicle moves. Only its projection is
   // redone then: the map itself is not drawn again.
   const selfPos = new Cesium.Cartesian3();
+  let markerAwake = true;
+  let markerAt = 0;
   function placeMarker() {
-    if (!fix) return;
-    const p = predicted(performance.now());
+    const now = performance.now();
+    const p = motion.at(now);
+    if (!p) return;
+    markerAt = now;
     Cesium.Cartesian3.fromDegrees(p.lon, p.lat, 0, Cesium.Ellipsoid.WGS84, selfPos);
     const s = Cesium.SceneTransforms.worldToWindowCoordinates(scene, selfPos, win);
     if (!s) {
@@ -688,16 +605,61 @@ export async function mountShell(root, bootOpts = {}) {
     }
     marker.hidden = false;
     const turn = turnsWithHeading(selfIcon)
-      ? (fix.heading ?? 0) - Cesium.Math.toDegrees(cam.heading)
+      ? p.heading - Cesium.Math.toDegrees(cam.heading)
       : 0;
-    marker.style.transform = `translate(${s.x}px, ${s.y}px) rotate(${turn}deg)`;
+    marker.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) rotate(${turn.toFixed(1)}deg)`;
   }
   scene.postRender.addEventListener(placeMarker);
-  setInterval(() => {
-    if (following || !fix || !((fix.speed || 0) > 0.5)) return;
-    if (typeof document !== 'undefined' && document.hidden) return;
+  scene.preUpdate.addEventListener(() => {
+    if (follow.on || !markerAwake) return;
+    const now = performance.now();
+    if (now - markerAt < 30) return;
     placeMarker();
-  }, 200);
+    markerAwake = motion.moving(now);
+  });
+
+  // -------------------------------------------------------- street names
+  const boxOf = (el) => {
+    if (el.hidden || !el.isConnected) return null;
+    const r = el.getBoundingClientRect();
+    return r.width ? [r.left - 4, r.top - 4, r.right + 4, r.bottom + 4] : null;
+  };
+  const streets = createStreetNames(viewer, {
+    basemap: () => shellApp?.basemap ?? null,
+    // The vehicle, or in free look the ground being looked at.
+    car: () => {
+      if (follow.on) return fix;
+      const c = middle();
+      const at = pickGround(c.x, c.y, a);
+      const g = at && Cesium.Cartographic.fromCartesian(at);
+      return g
+        ? {
+            lat: Cesium.Math.toDegrees(g.latitude),
+            lon: Cesium.Math.toDegrees(g.longitude),
+          }
+        : fix;
+    },
+    range: () => {
+      const c = middle();
+      const at = pickGround(c.x, c.y, a);
+      return at ? Cesium.Cartesian3.distance(cam.positionWC, at) : 0;
+    },
+    clear: () => {
+      const m = /translate\((-?[\d.]+)px, (-?[\d.]+)px/.exec(marker.style.transform);
+      return [
+        m && [m[1] - 20, m[2] - 20, +m[1] + 20, +m[2] + 20],
+        [0, 0, insets.left, 9999],
+        boxOf(bottomLeft),
+        boxOf(topLeft),
+      ].filter(Boolean);
+    },
+    onRoad: () => refreshRoad(),
+  });
+  function refreshRoad() {
+    const name = follow.on ? streets.road() : null;
+    roadChip.hidden = !name;
+    if (name) put(roadChip, name);
+  }
 
   // --------------------------------------------------------------- layers
   // Main's layer menu is kept off screen: its rows are pressed to switch
@@ -806,13 +768,11 @@ export async function mountShell(root, bootOpts = {}) {
   // ----------------------------------------------------------------- view
   // AUTO or NORTH (the car's button; older builds saved '3d' or '2d': AUTO).
   function setView(mode) {
-    const next = viewModeOf(mode);
-    if (next === viewMode) return;
-    viewMode = next;
-    // Following, the view eases into the new pitch and heading; in free look,
-    // the new view takes the map back to the vehicle.
-    if (following) startFollow();
-    else ctl.recenter();
+    const was = follow.mode;
+    follow.setMode(mode);
+    // Following, the view moves over by itself; in free look, the new view
+    // takes the map back to the vehicle.
+    if (follow.mode !== was && !follow.on) setFollowing(true);
   }
 
   // ICON SIZE in the car's DISPLAY list: every map icon's size (%), the same
@@ -865,7 +825,7 @@ export async function mountShell(root, bootOpts = {}) {
     root.style.setProperty('--car-left', `${insets.left}px`);
     layoutOverlay();
     // The free part of the screen moved: the follow view re-centres on it.
-    startFollow();
+    follow.wake();
   }
 
   function layoutOverlay() {
@@ -905,6 +865,7 @@ export async function mountShell(root, bootOpts = {}) {
     // No position for five seconds: say so where the unit was.
     put(speedUnit, located ? (units === 'imperial' ? 'MPH' : 'KM/H') : 'NO GPS');
     speedo.classList.toggle('is-stale', !located);
+    refreshRoad();
     refreshVehicle();
   }
 
@@ -950,6 +911,9 @@ export async function mountShell(root, bootOpts = {}) {
   setInterval(() => {
     refreshStatus();
     maybeResume(performance.now());
+    streets.update();
+    const report = perf.report(performance.now());
+    if (report) toHost('perf', JSON.stringify(report));
   }, 1000);
   refreshStatus();
 
@@ -968,8 +932,8 @@ export async function mountShell(root, bootOpts = {}) {
   };
 
   let lastReadout = 0;
-  // Small and out of the way: two rows, one on a route (and only where the
-  // routing card leaves room for it beside the vehicle), none while
+  // One line: the next thing on the road, or the target; on a route only where
+  // the routing card leaves room for it beside the vehicle, and none while
   // previewing routes.
   const READOUT_ROUTE_MIN_PX = 900;
   function renderReadout() {
@@ -981,9 +945,8 @@ export async function mountShell(root, bootOpts = {}) {
       readout.hidden = true;
       return;
     }
-    const max = drive ? 1 : 2;
-    readout.classList.toggle('is-route', Boolean(drive));
-    const here = fix ? predicted(now) : null;
+    const max = 1;
+    const here = motion.at(now);
     const rows = [];
     const hub = summary?.hub;
     if (hub?.target) {
@@ -1005,7 +968,7 @@ export async function mountShell(root, bootOpts = {}) {
       .map((c) => ({ ...c, ...latLonOf(c.target) }));
     // What lies ahead first: a driver acts on what is coming (model.js).
     const course = fix && fix.speed > 1 ? fix.heading : null;
-    for (const c of nearestContacts(contacts, here, hub?.target ? max - 1 : max, {
+    for (const c of nearestContacts(contacts, here, hub?.target ? 0 : max, {
       heading: course,
     })) {
       rows.push(
@@ -1027,7 +990,7 @@ export async function mountShell(root, bootOpts = {}) {
   function row(id, name, kind, distance, bearing, isHub = false, isAhead = false) {
     // The arrow points the way the contact lies on the map: relative to the
     // course in the heading-up views, to north in the north-up one.
-    const up = VIEW_MODES[viewMode].headingUp ? (fix?.heading ?? 0) : 0;
+    const up = VIEW_MODES[follow.mode].headingUp ? (fix?.heading ?? 0) : 0;
     const rel = Number.isFinite(bearing) && fix ? wrap360(bearing - up) : null;
     return h(
       `div.car-row${isHub ? '.is-hub' : ''}${isAhead ? '.is-ahead' : ''}`,
@@ -1084,6 +1047,19 @@ export async function mountShell(root, bootOpts = {}) {
     }
   }
 
+  // How long a press may wait for the navigator and the first position.
+  const STARTING_MS = 8000;
+  const waitFor = (ok, ms) =>
+    new Promise((resolve) => {
+      const t0 = performance.now();
+      const tick = () => {
+        if (ok()) resolve(true);
+        else if (performance.now() - t0 >= ms) resolve(false);
+        else setTimeout(tick, 60);
+      };
+      tick();
+    });
+
   // Where to plan from and search near: the car's fix, else the app's.
   function currentPosition() {
     if (fix) return { lat: fix.lat, lon: fix.lon };
@@ -1112,7 +1088,8 @@ export async function mountShell(root, bootOpts = {}) {
       .slice(0, 200);
     const reply = (body) => toHost('searchResults', id, JSON.stringify(body));
     if (!q) return reply({ results: [] });
-    if (!nav) return reply({ results: [], error: 'NAVIGATION OFFLINE' });
+    if (!(await waitFor(() => nav, STARTING_MS)))
+      return reply({ results: [], error: 'NAVIGATION OFFLINE' });
     const here = currentPosition();
     try {
       const places = await nav.search(q, { near: here ?? undefined, limit: 8 });
@@ -1133,27 +1110,50 @@ export async function mountShell(root, bootOpts = {}) {
     if (!Number.isFinite(lat) || !Number.isFinite(lon))
       return reply({ reqId, routes: [], error: 'NO DESTINATION' });
     const dest = { ...place, lat, lon, name: String(place.name ?? '') };
+    // Pressed while the map is still starting: wait for it, not an error.
+    const seq = (previewSeq += 1);
+    await waitFor(() => nav && currentPosition(), STARTING_MS);
+    if (seq !== previewSeq) return;
     if (!nav) return reply({ reqId, routes: [], error: 'NAVIGATION OFFLINE' });
     const from = currentPosition();
     if (!from) return reply({ reqId, routes: [], error: 'NO POSITION' });
-    const seq = (previewSeq += 1);
     try {
       const routes = await nav.plan(from, dest, {
         mode: 'drive',
         avoidHighways: Boolean(opts.avoidHighways),
         traffic: true,
+        // The routes at once; their traffic lights follow (below).
+        signalWaitMs: 250,
       });
       if (seq !== previewSeq) return; // a newer request (or a stop) came first
       const list = (routes || []).filter((r) => r?.geometry?.length >= 2).slice(0, 3);
       if (!list.length) return reply({ reqId, routes: [], error: 'NO ROUTE' });
       showPreview(list, dest);
-      reply(routesPayload(list, units, reqId));
+      preview.sent = signalCounts(list);
+      preview.resend = () => reply(routesPayload(list, units, reqId));
+      preview.resend();
     } catch (err) {
       if (seq !== previewSeq) return;
       log('warn', 'ROUTE FAILED', err);
       reply({ reqId, routes: [], error: 'NO ROUTE' });
     }
   }
+
+  // AVOID HWY changed while driving: a new route to the same place. The one
+  // being driven stays until it is there, and if none comes.
+  async function replanRoute(optsJson) {
+    const opts = parseJson(optsJson) ?? {};
+    const reqId = opts.reqId ?? null;
+    try {
+      const route = await nav.replan({ avoidHighways: Boolean(opts.avoidHighways) });
+      if (route) toHost('routes', JSON.stringify(routesPayload([route], units, reqId)));
+    } catch (err) {
+      log('warn', 'ROUTE NOT CHANGED', err);
+      toHost('routes', JSON.stringify({ reqId, routes: [], error: 'NO ROUTE' }));
+    }
+  }
+
+  const signalCounts = (routes) => routes.map((r) => r.signals ?? '').join();
 
   function showPreview(routes, dest) {
     preview = { routes, selectedId: routes[0].id, dest };
@@ -1224,14 +1224,13 @@ export async function mountShell(root, bootOpts = {}) {
     } catch (err) {
       log('warn', 'NAVIGATE FAILED', err);
     }
-    // Back to the vehicle, closer in, heading up.
-    rangeScale = 1;
-    viewSet = false;
+    // Back to the vehicle, heading up.
+    follow.resetZoom();
     setFollowing(true);
   }
 
   function startDrive(route, dest) {
-    drive = { route, ix: indexRoute(route.geometry), dest, at: null, atT: 0 };
+    drive = { route, ix: indexRoute(route.geometry), dest, at: null };
     routeView.showActive(route, dest);
     navGate.reset();
     refreshStatus();
@@ -1240,6 +1239,8 @@ export async function mountShell(root, bootOpts = {}) {
   function endDrive() {
     if (!drive && !preview) return;
     drive = null;
+    motion.route(null);
+    follow.wake();
     routeView.clear();
     banner.hide();
     refreshStatus();
@@ -1248,15 +1249,21 @@ export async function mountShell(root, bootOpts = {}) {
   function onNavState(state) {
     navState = state;
     const status = state?.status ?? 'idle';
+    // The traffic lights of the routes in the list were counted meanwhile.
+    if (preview?.resend && signalCounts(preview.routes) !== preview.sent) {
+      preview.sent = signalCounts(preview.routes);
+      preview.resend();
+    }
     if (['navigating', 'rerouting', 'arrived'].includes(status) && state.route) {
       // A reroute brings a new route: draw it in place of the old one.
       if (!drive || drive.route.id !== state.route.id)
         startDrive(state.route, state.destination ?? drive?.dest ?? null);
-      const s = state.progress?.snapped;
-      if (s && drive.ix.n >= 2) {
-        drive.at = locateOnRoute(drive.ix, s.lat, s.lon, drive.at?.index ?? 0);
-        drive.atT = performance.now();
+      if (fix && drive.ix.n >= 2 && !state.progress?.offRoute) {
+        drive.at = locateOnRoute(drive.ix, fix.lat, fix.lon, drive.at?.index ?? 0);
+        motion.route(drive.ix, drive.at.along, fix.t, drive.at.off);
         routeView.setProgress(drive.at);
+      } else if (state.progress?.offRoute) {
+        motion.route(null);
       }
     } else if (status === 'idle' && drive) {
       endDrive();
@@ -1290,16 +1297,6 @@ export async function mountShell(root, bootOpts = {}) {
   // or puts the answer on the screen. A newer request drops an older one.
   let voiceSeq = 0;
   const VOICE_WAIT_MS = 15_000;
-  const waitFor = (ok, ms) =>
-    new Promise((resolve) => {
-      const t0 = performance.now();
-      const tick = () => {
-        if (ok()) resolve(true);
-        else if (performance.now() - t0 >= ms) resolve(false);
-        else setTimeout(tick, 250);
-      };
-      tick();
-    });
 
   async function voice(kind, uri, reqId) {
     const id = String(reqId ?? '').slice(0, 40);
@@ -1380,9 +1377,9 @@ export async function mountShell(root, bootOpts = {}) {
     zoom,
     tap,
     recenter() {
-      rangeScale = 1;
-      // Fly back from wherever free look left the camera, then follow.
-      viewSet = false;
+      perf.input();
+      follow.resetZoom();
+      // Back from wherever free look left the camera, then follow.
       setFollowing(true);
     },
     setLocation,
@@ -1396,15 +1393,19 @@ export async function mountShell(root, bootOpts = {}) {
     setView,
     search,
     preview: previewRoutes,
+    replan: replanRoute,
     selectRoute,
     navigate: navigateTo,
     stopNav,
     setCarInfo,
     voice,
     state: () => ({
-      following,
-      rangeScale,
-      view: viewMode,
+      following: follow.on,
+      rangeScale: follow.scale,
+      view: follow.mode,
+      road: streets.road(),
+      streets: streets.shown(),
+      perf: perf.last(),
       fix: fix && { ...fix },
       layers: wantLayers ? [...wantLayers] : null,
       layersOn: [...layersOn()].sort(),
@@ -1446,7 +1447,7 @@ export async function mountShell(root, bootOpts = {}) {
       overlay = o;
       // Boxes on the nearest few contacts; no viewport frame and corner
       // readouts (state, object count, SIG / TRK) on a car screen.
-      o.setOptions({ density: 'low', frame: false });
+      o.setOptions({ density: 'low', frame: false, mesh: false });
       o.subscribe((s) => {
         summary = s;
         renderReadout();

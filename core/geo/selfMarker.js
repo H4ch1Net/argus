@@ -20,6 +20,7 @@ import { selfIconImage, selfPulseImage, SELF_ICONS } from '../ui/selfIcons.js';
 const ICON_PX = 32;
 const PULSE_PX = 46;
 const PULSE_MS = 1400;
+const FOLLOW_FPS = 60;
 const EASE_S = 0.22; // position ease toward the (dead-reckoned) fix
 const TURN_S = 0.18; // heading ease
 const DEAD_RECKON_S = 2.2; // GPS at 1 Hz, with room for a late fix
@@ -139,7 +140,6 @@ export function createSelfMarker(
   const disp = { lat: 0, lon: 0, heading: 0, has: false };
   let lastStep = 0;
   let animating = false;
-  let claimed = false;
   let destroyed = false;
 
   // -------------------------------------------------------------- ring
@@ -189,11 +189,17 @@ export function createSelfMarker(
   }
 
   // ------------------------------------------------------------- frames
+  // Riding along (following you on the move) the whole map moves: 60 frames a
+  // second where the phone keeps up. A marker moving on a map at rest needs
+  // no more than the layers do.
+  let rate = 0;
   function claim(on) {
-    if (on === claimed || destroyed) return;
-    claimed = on;
-    if (on) acquireContinuousRender(scene, fps);
-    else releaseContinuousRender(scene, fps);
+    const riding = fmode !== 'off' && !fpaused;
+    const next = on && !destroyed ? (riding ? FOLLOW_FPS : fps) : 0;
+    if (next === rate) return;
+    if (next) acquireContinuousRender(scene, next);
+    if (rate) releaseContinuousRender(scene, rate);
+    rate = next;
   }
 
   function sampleGround() {

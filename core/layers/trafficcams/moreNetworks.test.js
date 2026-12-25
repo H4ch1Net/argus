@@ -310,6 +310,7 @@ test('keyed networks are offered only when the proxy has their key', async () =>
     'la511',
     'nvroads',
     'ny511',
+    'on511',
     'udot',
     'wi511',
     'wsdot',

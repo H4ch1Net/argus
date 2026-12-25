@@ -16,7 +16,8 @@
 // A `produce` feed builds its body here from pinned upstream files (GDELT).
 
 import { corsHeaders } from './cors.js';
-import { readBody, sendJson } from './respond.js';
+import dns from 'node:dns/promises';
+import { SAFE_HEADERS, readBody, readUpstream, sendJson } from './respond.js';
 
 export class RelayError extends Error {
   constructor(status, message) {
@@ -62,22 +63,20 @@ function withoutSecrets(headers, feed) {
 }
 const MAX_REDIRECTS = 4;
 
-// Every relayed body is data, never a page: the browser must not sniff it into
-// HTML, and if it is ever opened directly it runs sandboxed with nothing
-// allowed. The proxy serves the app on the same origin, so this matters.
-const SAFE_HEADERS = Object.freeze({
-  'x-content-type-options': 'nosniff',
-  'content-security-policy': "sandbox; default-src 'none'",
-});
+/** No feed's answer is anywhere near this; past it, something is wrong. */
+const MAX_BODY = 64 * 1024 * 1024;
 
 /** A host this machine or its network answers: loopback, LAN, link-local. */
 export function isPrivateHost(hostname) {
   const h = String(hostname)
     .toLowerCase()
-    .replace(/^\[|\]$/g, '');
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, ''); // 'localhost.' is localhost
   if (h === '::' || /^0\./.test(h)) return true; // unspecified, "this network"
-  // IPv4-mapped IPv6 (::ffff:127.0.0.1, which URL writes as ::ffff:7f00:1).
-  const mapped = /^::ffff:(.+)$/.exec(h);
+  // IPv4 inside IPv6: mapped (::ffff:127.0.0.1, which URL writes as
+  // ::ffff:7f00:1), the old compatible form, and NAT64.
+  const mapped =
+    /^(?:::ffff:|::|64:ff9b::)([0-9a-f]{1,4}:[0-9a-f]{1,4}|\d+\.\d+\.\d+\.\d+)$/.exec(h);
   if (mapped) {
     const v4 = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped[1]);
     const dotted = v4
@@ -90,7 +89,22 @@ export function isPrivateHost(hostname) {
       : mapped[1];
     return isPrivateHost(dotted);
   }
-  return isLocalHost(h) || /^169\.254\./.test(h) || /^fe80:/.test(h);
+  return (
+    isLocalHost(h) ||
+    /^169\.254\./.test(h) ||
+    /^fe80:/.test(h) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h) // carrier-grade NAT, tailnets
+  );
+}
+
+/** Whether a public-looking name points at this machine or its network. */
+async function resolvesPrivate(hostname) {
+  try {
+    const all = await dns.lookup(hostname, { all: true });
+    return all.some((a) => isPrivateHost(a.address));
+  } catch {
+    return false; // cannot be looked up here: the fetch will fail, or a proxy resolves it
+  }
 }
 
 /** Loopback, RFC 1918 IPv4, IPv6 loopback / unique-local, localhost, *.local. */
@@ -301,23 +315,20 @@ export function orderByHealth(bases, health, now = Date.now()) {
   return [bases.reduce((a, b) => (until(b) < until(a) ? b : a))];
 }
 
-/** Read a fetch body, refusing one larger than maxBytes. */
-async function readCapped(res, maxBytes, what) {
-  const declared = Number(res.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    await res.body?.cancel();
-    throw new RelayError(502, `${what}: body too large`);
-  }
-  if (!res.body) return Buffer.alloc(0);
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of res.body) {
-    size += chunk.length;
-    if (size > maxBytes) throw new RelayError(502, `${what}: body too large`);
-    chunks.push(Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks, size);
+/** The image type of a body by its first bytes, or null. */
+export function sniffImage(buf) {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  const head = buf.toString('latin1', 0, 12);
+  if (head.startsWith('\x89PNG\r\n')) return 'image/png';
+  if (/^GIF8[79]a/.test(head)) return 'image/gif';
+  if (head.startsWith('RIFF') && head.endsWith('WEBP')) return 'image/webp';
+  return null;
 }
+
+/** Read a fetch body, refusing one larger than maxBytes. */
+const readCapped = (res, maxBytes, what) =>
+  readUpstream(res, maxBytes, () => new RelayError(502, `${what}: body too large`));
 
 /**
  * The fetch a `produce` feed gets: GET only, on the feed's own origin and
@@ -346,6 +357,17 @@ export function pinnedFetcher(feed, signal) {
     }
     return readCapped(r, maxBytes, feed.id);
   };
+}
+
+/**
+ * The format an Accept header asks for, for the cache key. Its exact wording is
+ * the caller's to vary, and must not make the same question a new one.
+ */
+export function acceptClass(accept) {
+  const m = /json|xml|csv|html|image|protobuf|text\/plain/.exec(
+    String(accept).toLowerCase(),
+  );
+  return m ? m[0] : 'any';
 }
 
 const seconds = (ms) => `${Math.round(ms / 100) / 10} s`;
@@ -426,12 +448,12 @@ export async function handleRelay(
     // Response cache (job 6): a fresh hit costs the upstream nothing, so it is
     // answered before the governor counts anything. The key is taken before
     // query or header secrets are injected (cached feeds carry no path-prefix
-    // secret) and includes the Accept header, which some APIs (LL2, TfL) use to
-    // choose the format: one client asking for HTML must not change what the
+    // secret) and includes the format asked for (the Accept header's), which
+    // some APIs (LL2, TfL) go by: one client asking for HTML must not change what the
     // next client asking for JSON receives. A mirror that served the answer
     // does not change the key: it is the same API.
     const cacheCfg = cache && feed.cache && req.method === 'GET' ? feed.cache : null;
-    const cacheKey = cacheCfg ? `${feed.id} ${accept} ${target.href}` : null;
+    const cacheKey = cacheCfg ? `${feed.id} ${acceptClass(accept)} ${target.href}` : null;
     const fromCache = (maxAgeMs, label) => {
       const hit = cacheKey ? cache.get(cacheKey, maxAgeMs) : null;
       if (!hit) return false;
@@ -541,7 +563,7 @@ export async function handleRelay(
           if (!location) {
             // Read the body inside the same timeout window: a stalled body must
             // abort too, not only a slow connection or headers.
-            const b = Buffer.from(await up.arrayBuffer());
+            const b = await readCapped(up, feed.maxBytes ?? MAX_BODY, feed.id);
             return { up, b };
           }
           await up.body?.cancel();
@@ -552,7 +574,12 @@ export async function handleRelay(
             !(next.protocol === 'http:' && hopUrl.protocol === 'http:')
           )
             throw new Error('redirect downgrade refused');
-          if (isPrivateHost(next.hostname) && !isPrivateHost(attemptTarget.hostname))
+          if (
+            !isPrivateHost(attemptTarget.hostname) &&
+            (isPrivateHost(next.hostname) ||
+              (next.hostname !== hopUrl.hostname &&
+                (await resolvesPrivate(next.hostname))))
+          )
             throw new Error('redirect to a private host refused');
           if (up.status === 303) {
             method = 'GET';
@@ -723,7 +750,10 @@ export async function handleRelay(
       if (fromCache(staleMs, 'stale')) return;
     }
     const kept = { ...SAFE_HEADERS };
-    const ct = upstream.headers.get('content-type');
+    let ct = upstream.headers.get('content-type');
+    // Some image hosts do not say what they send: the bytes do.
+    if (feed.imageOnly && /^(application|binary)\/octet-stream/i.test(ct || ''))
+      ct = sniffImage(buf) ?? ct;
     if (ct) kept['content-type'] = ct;
     // An image feed serves images only: an HTML or script body on the app's
     // own origin would be a way in.

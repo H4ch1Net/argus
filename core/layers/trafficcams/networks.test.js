@@ -535,7 +535,7 @@ test('the source: only networks in view are loaded, curated ones without a fetch
   const austin = { lamin: 30.15, lamax: 30.45, lomin: -97.95, lomax: -97.55 };
   await source({ bbox: austin });
   assert.deepEqual(asked.sort(), [
-    'austin/b4k4-adkb/rows.json?accessType=DOWNLOAD',
+    'austin/b4k4-adkb.json?%24limit=5000',
     'txdot/GetCctvStatusListByDistrict?districtCode=AUS',
   ]);
 
@@ -614,4 +614,27 @@ test('caps keep the cameras nearest the view centre and the anchors in view', ()
   // Toronto and Hamilton are in (or near) this view; Ottawa and Windsor are not.
   assert.equal(anchors.length, 3);
   assert.equal(rankingAnchors(null, src('on511').anchors).length, 6);
+});
+
+test('Austin: the records its open data portal answers with now', () => {
+  const out = parseCameraCatalog(
+    [
+      {
+        camera_id: '229',
+        location_name: ' BEN WHITE BLVD SVRD / LAMAR BLVD SVRD',
+        camera_status: 'TURNED_ON',
+        location: { type: 'Point', coordinates: [-97.796661, 30.233683] },
+      },
+      {
+        camera_id: '230',
+        camera_status: 'REMOVED',
+        location: { coordinates: [-97.7, 30.2] },
+      },
+      null,
+    ],
+    src('austin'),
+  );
+  assert.deepEqual(ids(out), ['austin-229']);
+  assert.equal(out[0].name, 'BEN WHITE BLVD SVRD / LAMAR BLVD SVRD');
+  assert.equal(out[0].lat, 30.233683);
 });

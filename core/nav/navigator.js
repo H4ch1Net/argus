@@ -176,11 +176,11 @@ export function createNavigator({
   }
 
   /**
-   * Count signals on each route; resolve within `signalTimeoutMs` whatever
+   * Count signals on each route; resolve within `waitMs` whatever
    * Overpass does (a late count still lands on the route objects, and the
    * state is re-sent when it does).
    */
-  function countSignals(routes, onLate) {
+  function countSignals(routes, onLate, waitMs = signalTimeoutMs) {
     if (!signalCache) return Promise.resolve(false);
     const work = Promise.all(
       routes.map((r) =>
@@ -191,7 +191,7 @@ export function createNavigator({
     );
     let timer = null;
     const timeout = new Promise((resolve) => {
-      timer = setTimeout(() => resolve('late'), signalTimeoutMs);
+      timer = setTimeout(() => resolve('late'), waitMs);
     });
     return Promise.race([work.then(() => 'done'), timeout]).then((how) => {
       clearTimeout(timer);
@@ -209,6 +209,17 @@ export function createNavigator({
     };
   }
 
+  /** Follow a new route to the same destination, from where the vehicle is. */
+  function take(best) {
+    engine = createProgress(best, { now });
+    const r = lastFix ? engine.update(lastFix) : { progress: engine.initial() };
+    set({ status: 'navigating', route: best, routes: [best], progress: r.progress });
+    const mine = engine;
+    countSignals([best], () => engine === mine && set({}), 0).then(
+      (done) => done && engine === mine && set({}),
+    );
+  }
+
   function reroute(fix) {
     if (rerouting || now() - rerouteAt < REROUTE_GAP_MS || !state.destination) return;
     rerouting = true;
@@ -222,12 +233,9 @@ export function createNavigator({
     })
       .then(async (routes) => {
         if (seq !== navSeq) return;
-        const best = routes[0];
-        await countSignals([best], () => seq === navSeq && set({}));
-        if (seq !== navSeq) return;
-        engine = createProgress(best, { now });
-        const r = lastFix ? engine.update(lastFix) : { progress: engine.initial() };
-        set({ status: 'navigating', route: best, routes: [best], progress: r.progress });
+        // The new route at once: the driver is at the junction now. Its
+        // traffic lights are counted behind it.
+        take(routes[0]);
       })
       .catch((err) => {
         note('warn', 'REROUTE FAILED', err?.message);
@@ -311,7 +319,11 @@ export function createNavigator({
           throw Object.assign(new Error('no start position'), { code: 'bad-stops' });
         const routes = await computeRoutes(start, dest, o);
         if (seq !== planSeq) return routes;
-        const counted = await countSignals(routes, () => seq === planSeq && set({}));
+        const counted = await countSignals(
+          routes,
+          () => seq === planSeq && set({}),
+          Number.isFinite(raw.signalWaitMs) ? raw.signalWaitMs : signalTimeoutMs,
+        );
         if (seq !== planSeq) return routes;
         if (counted) routes.sort((a, b) => routeCost(a) - routeCost(b));
         lastOpts = o;
@@ -322,6 +334,28 @@ export function createNavigator({
         if (seq === planSeq) set({ status: 'idle', error: planErrorMessage(err) });
         throw err;
       }
+    },
+
+    /**
+     * Plan again to the same destination while driving (avoid highways, or
+     * allow them again) and follow the best route. The route being driven
+     * stays until the new one is there, and if none is found.
+     */
+    async replan(raw = {}) {
+      const dest = state.destination;
+      if (!lastFix || !dest || !['navigating', 'rerouting'].includes(state.status))
+        throw Object.assign(new Error('no route to change'), { code: 'no-route' });
+      const o = options({ ...lastOpts, ...raw });
+      const seq = navSeq;
+      const moving = Number(lastFix.speed) > 2 && Number.isFinite(lastFix.heading);
+      const routes = await computeRoutes({ lat: lastFix.lat, lon: lastFix.lon }, dest, {
+        ...o,
+        heading: moving ? lastFix.heading : null,
+      });
+      if (seq !== navSeq) return null; // ended, or another trip, meanwhile
+      lastOpts = o;
+      take(routes[0]);
+      return routes[0];
     },
 
     /** Start turn-by-turn on a route (one of state.routes, or the previewed one). */

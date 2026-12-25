@@ -54,9 +54,9 @@ import kotlin.math.roundToInt
  * location is pushed the same way.
  *
  * The page runs on the phone's GPU beside whatever the phone draws, so it is
- * kept quiet: a drag or pinch reaches it once per display frame (the host can
- * send many events per frame, each a round trip into the WebView), and it is
- * paused (no rendering, no polling) whenever the car is not showing it.
+ * kept quiet: a drag or pinch reaches it at once and then at most once per
+ * display frame (the host can send many events per frame, each a round trip
+ * into the WebView), and it is paused (no rendering, no polling) whenever the car is not showing it.
  * Location is the exception: it runs for the whole car session (a moment
  * behind another screen must never leave the arrow standing still), and a
  * watchdog asks every source again when no fix has come for QUIET_MS.
@@ -116,6 +116,7 @@ class CarMapRenderer(
     private var zoomBy = 1f
     private var zoomAt: Pair<Float, Float>? = null
     private var gesturePosted = false
+    private var gestureSentAt = 0L // when the last one went (uptimeMillis)
     private val gestureFrame = Choreographer.FrameCallback { flushGestures() }
 
     init {
@@ -250,6 +251,9 @@ class CarMapRenderer(
     fun preview(placeJson: String, optsJson: String): Boolean =
         js("preview(${JSONObject.quote(placeJson)},${JSONObject.quote(optsJson)})")
 
+    /** Plan again to the same place while driving; the page answers through routes(). */
+    fun replan(optsJson: String): Boolean = js("replan(${JSONObject.quote(optsJson)})")
+
     fun selectRoute(id: String) = js("selectRoute(${JSONObject.quote(id)})")
 
     fun navigate(routeId: String) = js("navigate(${JSONObject.quote(routeId)})")
@@ -368,8 +372,15 @@ class CarMapRenderer(
         js("tap(${num(x / density)},${num(y / density)})")
     }
 
+    // The first event of a gesture goes at once: waiting for the next frame
+    // would show it a frame late. The ones that follow within that frame are
+    // added up and go with the next.
     private fun postGestures() {
         if (gesturePosted) return
+        if (SystemClock.uptimeMillis() - gestureSentAt >= FRAME_MS) {
+            flushGestures()
+            return
+        }
         gesturePosted = true
         Choreographer.getInstance().postFrameCallback(gestureFrame)
     }
@@ -393,7 +404,10 @@ class CarMapRenderer(
         panY = 0f
         zoomBy = 1f
         zoomAt = null
-        if (calls.isNotEmpty()) jsAll(calls)
+        if (calls.isNotEmpty()) {
+            gestureSentAt = SystemClock.uptimeMillis()
+            jsAll(calls)
+        }
     }
 
     // ---------------------------------------------------------------- page
@@ -488,6 +502,9 @@ class CarMapRenderer(
             allowFileAccess = false
             setSupportZoom(false)
         }
+        // The page's process counts as this app's own even while the phone's
+        // screen is off: the car is showing it.
+        wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         wv.addJavascriptInterface(HostBridge(), "ArgusCarHost")
         wv.webViewClient = object : WebViewClient() {
             // No browsing in the car: only the car shell loads.
@@ -668,6 +685,13 @@ class CarMapRenderer(
             main.post { pageListener?.onNav(body) }
         }
 
+        /** How smoothly the map drew over the last stretch of driving (shell-car/perf.js). */
+        @JavascriptInterface
+        fun perf(json: String?) {
+            val body = json?.takeIf { it.length <= 1_000 } ?: return
+            main.post { CarGpsLog.perf(body) }
+        }
+
         /** The page's answer to a voice request (CarNav.onVoice). */
         @JavascriptInterface
         fun voice(json: String?) {
@@ -717,6 +741,7 @@ class CarMapRenderer(
         const val UI_SCALE = 1.25f
         const val FLING_SECONDS = 0.25f
         const val FLING_MS = 450
+        const val FRAME_MS = 16L
         const val MAX_JSON = 64 * 1024
 
         // The location watchdog: how often it looks, and how long without a

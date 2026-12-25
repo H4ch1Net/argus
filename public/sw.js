@@ -6,7 +6,7 @@
 //   navigations          network first, cached shell when offline
 //   /assets/* (hashed)   cache first (immutable build output)
 //   /cesium/*, /icons/*  stale-while-revalidate, entry-capped
-//   everything else      not intercepted
+//   everything else      not intercepted (live data, key setup)
 
 // Replaced with a per-build id at build time (vite.config.js), so each build
 // starts with fresh caches and the activate step drops the previous build's.
@@ -14,7 +14,7 @@ const BUILD = '__ARGUS_BUILD__';
 const SHELL = `argus-shell-${BUILD}`;
 const STATIC = `argus-static-${BUILD}`;
 const STATIC_MAX_ENTRIES = 600;
-const LIVE = /^\/(feed|ws|health|tiles)(\/|$)/;
+const LIVE = /^\/(feed|ws|health|tiles|setup)(\/|$)/;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -48,7 +48,10 @@ async function trim(cache, max) {
 async function networkFirstShell(request) {
   try {
     const res = await fetch(request);
-    if (res.ok) (await caches.open(SHELL)).put('/', res.clone());
+    // Only the app itself is the offline shell, not whatever file was opened.
+    const html = (res.headers.get('content-type') || '').startsWith('text/html');
+    if (res.ok && html && new URL(request.url).pathname === '/')
+      (await caches.open(SHELL)).put('/', res.clone());
     return res;
   } catch {
     return (await caches.match('/')) || Response.error();

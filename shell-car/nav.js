@@ -512,13 +512,15 @@ export function bearingAlong(ix, along, span = 40) {
 
 /**
  * The follow view's zoom while navigating, as a factor on the usual range:
- * closer than when roaming, and closer still on the approach to a maneuver
- * (under 300 m, below motorway speed), so the turn reads at a glance.
+ * closer on the approach to a maneuver, so the turn reads at a glance. How
+ * early depends on the speed (about twelve seconds out), and on a motorway
+ * less closely: its exits are long.
  */
 export function navZoom(distanceToStepM, speed) {
-  const fast = Number.isFinite(speed) && speed > 22;
-  if (!fast && Number.isFinite(distanceToStepM) && distanceToStepM < 300) return 0.38;
-  return 0.55;
+  const v = Number.isFinite(speed) ? speed : 0;
+  if (!Number.isFinite(distanceToStepM)) return 1;
+  if (distanceToStepM > clamp(v * 12, 120, 450)) return 1;
+  return v > 22 ? 0.7 : 0.6;
 }
 
 /** The page's own text for a display distance ('350 M', '1.2 KM', '0.4 MI'). */

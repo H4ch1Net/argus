@@ -85,7 +85,14 @@
     <string name="car_avoid_on">AVOID HWY: ON</string>
     <string name="car_avoid_off">AVOID HWY: OFF</string>
     <string name="car_no_results">NO PLACES FOUND</string>
-    <string name="car_no_recents">SEARCH FOR A PLACE TO GO</string>
+    <string name="car_nearby">NEARBY</string>
+    <string name="car_nearby_text">GAS, CHARGING, PARKING, FOOD</string>
+    <string name="car_nearby_gas">GAS STATIONS</string>
+    <string name="car_nearby_charging">EV CHARGING</string>
+    <string name="car_nearby_parking">PARKING</string>
+    <string name="car_nearby_food">RESTAURANTS</string>
+    <string name="car_nearby_coffee">COFFEE</string>
+    <string name="car_nearby_groceries">GROCERIES</string>
     <string name="car_searching">SEARCHING</string>
     <string name="car_nav_offline">MAP STARTING. TRY AGAIN IN A MOMENT.</string>
     <string name="car_no_route">NO ROUTE FOUND</string>

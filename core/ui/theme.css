@@ -530,7 +530,7 @@ select {
   height: 26px;
   border: 0;
   background: var(--term-selection);
-  color: var(--textSecondary);
+  color: var(--textPrimaryDimmer);
   font-size: 11px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -941,4 +941,13 @@ button.ct-brief__line:hover {
   grid-template-columns: 1fr auto auto;
   gap: 4px;
   align-items: stretch;
+}
+
+/* Street names, over the map and under everything else. */
+.argus-streets {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }

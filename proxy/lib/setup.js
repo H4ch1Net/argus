@@ -13,7 +13,11 @@
 // the request comes from this machine (loopback), from the app's own origin,
 // as JSON with the X-Argus-Setup header (a cross-site page cannot send that
 // header without a preflight the proxy does not grant), and only for names
-// the feeds actually use. ARGUS_SETUP=off turns all of it off. No value is
+// the feeds actually use. In the Android app any other app on the phone can
+// reach the loopback port too, and send any header: there ARGUS_SETUP_TOKEN
+// holds a secret made at each start, which only the app's own page is given
+// (ArgusAndroid.setupToken) and the X-Argus-Setup header has to carry.
+// ARGUS_SETUP=off turns all of it off. No value is
 // ever logged or sent back.
 
 import crypto from 'node:crypto';
@@ -236,12 +240,17 @@ export async function decryptKeys(bundle, passphrase) {
  * public domain, whose Host carries that domain, is not treated as local);
  * then the app's own origin, its header, and a JSON body.
  */
+function appHeader(req, env) {
+  const got = Buffer.from(String(req.headers['x-argus-setup'] ?? ''));
+  const want = Buffer.from(env.ARGUS_SETUP_TOKEN || '1');
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+
 function refusal(req, env) {
   if (env.ARGUS_SETUP === 'off') return [403, 'setup is turned off (ARGUS_SETUP=off)'];
   if (!(isLoopback(req) && loopbackHost(req)))
     return [403, 'keys can only be set on the machine running the proxy'];
-  if (!sameOrigin(req) || req.headers['x-argus-setup'] !== '1')
-    return [403, 'not from the app'];
+  if (!sameOrigin(req) || !appHeader(req, env)) return [403, 'not from the app'];
   if (!/^application\/json\b/i.test(String(req.headers['content-type'] || '')))
     return [415, 'JSON only'];
   return null;
@@ -309,7 +318,7 @@ export async function handleSetup(req, res, { feeds, env = process.env, file } =
         file: local ? (file ?? keysFile(env)) : undefined,
         // This proxy can export and import an encrypted keys file.
         transfer: true,
-        keys: listed(),
+        keys: local ? listed() : [],
       },
       NO_STORE,
     );

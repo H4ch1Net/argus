@@ -97,6 +97,16 @@ export function createStaticHandler(dir) {
         ? 'public, max-age=31536000, immutable'
         : 'no-cache',
     };
+    // The app's page runs its own scripts and nothing else, and no other page
+    // may frame it (it holds the key setup). Cesium builds functions at run
+    // time ('unsafe-eval') and runs its workers from blob: URLs. Styles,
+    // images and data come from many public hosts, so those stay open.
+    if (headers['content-type'].startsWith('text/html')) {
+      headers['content-security-policy'] =
+        "script-src 'self' 'unsafe-eval' blob:; worker-src 'self' blob:; " +
+        "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+      headers['referrer-policy'] = 'no-referrer';
+    }
     // A service worker may control the whole origin only if served from the root.
     if (pathname === '/sw.js') headers['service-worker-allowed'] = '/';
 

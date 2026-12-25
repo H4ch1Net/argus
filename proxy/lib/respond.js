@@ -17,6 +17,32 @@ export function sendJson(res, status, obj, extraHeaders = {}) {
   res.end(body);
 }
 
+// Every relayed body is data, never a page: the browser must not sniff it into
+// HTML, and if it is ever opened directly it runs sandboxed with nothing
+// allowed. The proxy serves the app on the same origin, so this matters.
+export const SAFE_HEADERS = Object.freeze({
+  'x-content-type-options': 'nosniff',
+  'content-security-policy': "sandbox; default-src 'none'",
+});
+
+/** An upstream body, read up to maxBytes; throws `tooLarge()` past it. */
+export async function readUpstream(res, maxBytes, tooLarge) {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel();
+    throw tooLarge();
+  }
+  if (!res.body) return Buffer.alloc(0);
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res.body) {
+    size += chunk.length;
+    if (size > maxBytes) throw tooLarge();
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks, size);
+}
+
 /**
  * Read a request body into a Buffer, bounded so a client cannot exhaust memory.
  * @param {import('node:http').IncomingMessage} req

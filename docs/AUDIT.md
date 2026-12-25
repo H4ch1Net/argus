@@ -1106,3 +1106,88 @@ The owner changed the voice guardrail: driving, they cannot type, so spoken dest
 | Performance        | Real-Cesium harness, every car layer on, a 5-minute drive at 72 km/h: about 5 % main-thread busy after start, DOM and primitive counts flat, heap between 32 and 59 MB with no growth, no long tasks after start. Phone: about 2 % busy, heap flat near 27 MB; its WebView pauses in the background. Startup's long task is Cesium on software WebGL (Argus's own code is about 0.4 s). Network is mostly basemap tiles; Overpass and camera lists are fetched once per area |
 
 Verified in the harness: Google's request formats against the real car page and phone page with the real proxy and live search. Not verified: Android Auto and Gemini themselves delivering the intent (no car here). After the next drive, "navigate to ..." and "what's my ETA" will tell.
+
+## Phase O: round 12, a full pass over every domain (Android Auto first)
+
+The owner asked for every domain to be revamped and polished: performance, interface, the Android app, security, functionality. First on the list: "on the android auto app its very laggy and a lot of delay and isnt intuitive".
+
+### How it was measured
+
+Real CesiumJS in headless Chromium at the owner's car screen (991 x 480 px, 793 x 384 CSS), the real proxy with live feeds, a simulated drive along a real Los Angeles route: 50 km/h, a stop, corners, a fix a second that is 250 ms late and a few metres off, through the same calls the app makes. SwiftShader stands in for the GPU and is far slower than one, so frame pacing and main-thread time were measured with WebGL draw calls dropped, and GPU cost by comparing the same scene with a pass on and off.
+
+### Findings, car
+
+| Finding                                           | Evidence                                                                                                                                                                                                     |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The lag was designed in, not a slow phone         | Main thread 91 % idle on the drive, about 2 ms of work a frame. The follow view was capped at 12 to 20 updates a second inside a loop capped at 30, which beat against each other: frames 33 and 67 ms apart |
+| The arrow jumped with every fix                   | Each fix restarted the dead reckoning from its own position: 28 jumps over a metre in 25 s, up to 24.7 m, 10 of them backwards                                                                               |
+| Buttons were slow by design                       | RECENTER and the camera button ran a 2 s flight; zoom eased over more than a second                                                                                                                          |
+| Navigation waited for a count of traffic lights   | Route preview and every reroute waited for Overpass, up to 4 s (often busy: it answered 504 during these runs)                                                                                               |
+| WHERE TO answered OFFLINE in the first seconds    | The navigator was created after every menu and panel of the phone app, which the car never shows                                                                                                             |
+| The driver could not tell which road they were on | No street names at all, five kilometres across at 50 km/h                                                                                                                                                    |
+| Changing AVOID HWY by voice could end the route   | Planning again dropped the current route first; if no other was found, navigation stopped                                                                                                                    |
+| A parked start could show a black map             | The ground height came from a coarse tile, tens of kilometres off, and nothing asked again (found and fixed while testing this round)                                                                        |
+| Half of the fixed GPU cost was one unused feature | Order-independent translucency: three full-screen passes a frame, 9.6 to 4.7 ms on SwiftShader with an empty scene                                                                                           |
+
+### Car, before and after
+
+|                                          | Before                       | After                                 |
+| ---------------------------------------- | ---------------------------- | ------------------------------------- |
+| Frames drawn a second, driving           | 26                           | 54 (30 where nothing more would show) |
+| Frame gap, 95th percentile               | 67 ms                        | 33 ms                                 |
+| Jumps over 1 m between frames, in 25 s   | 28 (worst 24.7 m)            | 0 (worst 0.8 m)                       |
+| Backward steps                           | 10                           | 0                                     |
+| Drag: call to frame, and frames a second | 29 ms, 30                    | 13 ms, 60                             |
+| RECENTER                                 | 2 s                          | 0.65 s                                |
+| Zoom button while following, settled     | 0.67 s                       | 0.44 s                                |
+| Routes shown after picking a place       | router + up to 4 s           | 0.3 s                                 |
+| Leaving the route to the new one         | 3 fixes + router + up to 4 s | 3.2 s in all                          |
+
+What changed: `shell-car/motion.js` (the vehicle as a state of its own, along the route line while one is driven), `follow.js` (the camera, moved in the frame that draws it, with a pace that follows what is visible and steps down to an even 30 where 60 cannot be held), `streets.js` and `roads.js` (upright names from the basemap worker, the road being driven), `perf.js` (the drive's real figures, kept for Settings > CAR GPS > MAP), a driving zoom, `navigator.replan`, NEARBY in WHERE TO, one GPS source at a time (`CarLocationFeed.kt`), the first event of a gesture sent at once (`CarMapRenderer.kt`).
+
+Only the owner's car can confirm: the frame rate on the Adreno and through Android Auto's encoder (the MAP line will say), the feel of touch in the real car, and which GPS source wins there.
+
+### Phase plan
+
+1. Android Auto (above).
+2. Security: the proxy, the app's bridges, dependencies.
+3. Phone and desktop: frame pacing, startup, interface.
+4. Android app, feeds, documentation.
+
+### Security: findings and fixes
+
+An independent audit of the proxy (bypasses tried with curl against a local copy), the Android bridges and the dependencies.
+
+| Severity                        | Finding                                                                                                                                                                                                                        | Fix                                                                                                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Critical, with a Google key set | `/tiles/google.evil.example/x` sent the key to that host, and its answer ran as a page on the app's origin                                                                                                                     | Host, path and query pinned and checked on the built URL, no redirects, answers sandboxed, 30 root tilesets a day (`proxy/lib/tiles.js`)              |
+| High, Android                   | Any app on the phone could reach the loopback port and export or replace every key                                                                                                                                             | Key changes and exports need a secret made at each start, which only Argus's own page is given (`NodeRuntime.setupToken`, `ARGUS_SETUP_TOKEN`)        |
+| High, desktop                   | One oversized or broken websocket message ended the proxy                                                                                                                                                                      | Error handlers, 4 KB messages, 32 clients an endpoint                                                                                                 |
+| Medium                          | Any website open in the same browser could read the feeds, spend the Shodan and TomTom budgets and listen to the streams                                                                                                       | Only Argus's own pages, this machine and the home network (`proxy/lib/guard.js`); `PROXY_ALLOWED_ORIGINS` adds others, `*` restores the old behaviour |
+| Low                             | A nonsense AIS box broke the subscription for everyone; upstream bodies had no limit; redirects could reach the LAN by a public name; the offline shell could be replaced by any file opened; key names were listed to the LAN | Checked, capped, looked up, limited to the app, local only                                                                                            |
+| Dependencies                    | 7 advisories (2 critical: vite, node-forge)                                                                                                                                                                                    | Updated; `npm audit` is clean for the app and the proxy                                                                                               |
+
+The app's page now has a content security policy. Held as they were: path traversal, encoded slashes and dots, query smuggling, header injection, the key file's encryption, feed text on the page. Accepted: any app can start Argus's restart shortcut (Android gives a launcher shortcut no way to prove where it comes from).
+
+### Phone and desktop
+
+|                                          | Before                                                        | After                                                          |
+| ---------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------- |
+| Following your position while driving    | 30 frames a second                                            | 60, stepping down to an even 30 where the phone cannot hold it |
+| Aircraft on a map at rest (asked for 20) | uneven, 33 to 67 ms                                           | even, 50 ms                                                    |
+| A frame that throws                      | the globe stops for good behind an error panel                | reported, the next frame draws                                 |
+| Files loaded at start                    | 155                                                           | 38; about a tenth faster to the map                            |
+| Buttons on the phone                     | zoom and GEO 34 x 36, presets 26, tabs 30, ALL OFF 20 px high | 44 x 42, 42, 42, 34                                            |
+| Street names                             | off, and upside down driving south                            | on near the ground, upright, on the terrain                    |
+| The poles with 3D terrain                | a white disc each                                             | closed                                                         |
+
+`core/scene/renderLoop.js` replaces Cesium's loop in every shell; `core/scene/streetNames.js` is shared with the car.
+
+### Feeds
+
+99 of 124 feeds are configured without keys; 82 answered and parsed. Fixed: Austin's cameras (the old download is gone; 826 cameras again), Singapore's stills (sent without an image type), CelesTrak (a second try). Changed by their owners: Ontario 511 wants a free key (`ON511_KEY`); adsb.lol refuses automated requests for the 24 h traces and Waze refuses Argus, and neither is worked around. Not decided here (the container's network): Photon, Tallinn, Tarktee, Columbus bikes.
+
+### Open
+
+- Everything marked "only the owner's car can confirm" above.
+- Turn instructions are shown, not spoken.

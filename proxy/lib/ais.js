@@ -1,5 +1,5 @@
 import { WebSocketServer, WebSocket } from 'ws';
-import { routeUpgrade } from './wsRoutes.js';
+import { WS_OPTIONS, routeUpgrade } from './wsRoutes.js';
 
 // Stateful AIS websocket consumer (proxy job 5). AISStream forbids direct
 // browser connections, so the proxy holds ONE upstream connection and fans out
@@ -13,9 +13,21 @@ import { routeUpgrade } from './wsRoutes.js';
 
 const AISSTREAM_URL = 'wss://stream.aisstream.io/v0/stream';
 const FLUSH_MS = 500;
+const QUEUE_CAP = 2000; // ships per client per flush: a client that stopped reading
+const BUFFER_CAP = 4 * 1024 * 1024; // bytes still on their way to a slow one
 
 export const inBBox = (b, lat, lon) =>
   lat >= b.lamin && lat <= b.lamax && lon >= b.lomin && lon <= b.lomax;
+
+/** A client's box when it is one (finite, on the globe, the right way up), else null. */
+export function validBBox(b) {
+  const v = [b?.lamin, b?.lomin, b?.lamax, b?.lomax];
+  if (!v.every((n) => typeof n === 'number' && Number.isFinite(n))) return null;
+  const [lamin, lomin, lamax, lomax] = v;
+  if (Math.max(Math.abs(lamin), Math.abs(lamax)) > 90) return null;
+  if (Math.max(Math.abs(lomin), Math.abs(lomax)) > 180) return null;
+  return lamin <= lamax && lomin <= lomax ? { lamin, lomin, lamax, lomax } : null;
+}
 
 export function unionBBox(boxes) {
   if (boxes.length === 0) return { lamin: -90, lomin: -180, lamax: 90, lomax: 180 };
@@ -33,7 +45,7 @@ export function unionBBox(boxes) {
  */
 export function attachAisWebsocket(httpServer, { apiKey }) {
   // noServer + the shared upgrade router: several endpoints share one server.
-  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: true });
+  const wss = new WebSocketServer(WS_OPTIONS);
   routeUpgrade(httpServer, '/ws/ais', wss);
   const clients = new Set(); // { ws, bbox, queue }
 
@@ -110,14 +122,20 @@ export function attachAisWebsocket(httpServer, { apiKey }) {
       heading: pr.TrueHeading,
     };
     for (const c of clients) {
-      if (!c.bbox || inBBox(c.bbox, lat, lon)) c.queue.push(ship);
+      if (c.bbox && !inBBox(c.bbox, lat, lon)) continue;
+      c.queue.push(ship);
+      if (c.queue.length > QUEUE_CAP) c.queue.shift();
     }
   }
 
   // Batch each client's ships so a 300 msg/s feed becomes a few sends/sec.
   const flush = setInterval(() => {
     for (const c of clients) {
-      if (c.queue.length && c.ws.readyState === WebSocket.OPEN) {
+      if (
+        c.queue.length &&
+        c.ws.readyState === WebSocket.OPEN &&
+        c.ws.bufferedAmount < BUFFER_CAP
+      ) {
         c.ws.send(JSON.stringify({ type: 'ships', ships: c.queue.splice(0) }));
       }
     }
@@ -131,8 +149,9 @@ export function attachAisWebsocket(httpServer, { apiKey }) {
     ws.on('message', (data) => {
       try {
         const m = JSON.parse(data.toString());
-        if (m.type === 'bbox' && m.bbox) {
-          client.bbox = m.bbox;
+        const box = m.type === 'bbox' ? validBBox(m.bbox) : null;
+        if (box) {
+          client.bbox = box;
           scheduleSubscription();
         }
       } catch {

@@ -6,7 +6,8 @@ test('loadConfig defaults', () => {
   const c = loadConfig({});
   assert.equal(c.port, 8787);
   assert.equal(c.https, false);
-  assert.equal(c.cors.allowAnyOrigin, true);
+  assert.equal(c.cors.allowAnyOrigin, false, 'not open to every website');
+  assert.equal(loadConfig({ PROXY_ALLOWED_ORIGINS: '*' }).cors.allowAnyOrigin, true);
   assert.equal(c.timeoutMs, 15000);
 });
 

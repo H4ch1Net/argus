@@ -48,7 +48,9 @@ const DIGITRAFFIC = { ...UA, 'digitraffic-user': 'H4ch1Net/Argus' };
 export const feeds = [
   {
     // Ontario 511 (Open Government Licence - Ontario, credit "Ontario 511"), this
-    // feed and on511-img. Per the reference implementation, not live-tested here.
+    // feed and on511-img. Since late 2026 the list wants a developer key
+    // (it answers 400 "Invalid Key" without one): free, from 511on.ca, as
+    // ON511_KEY. The stills need none.
     id: 'on511',
     baseUrl: 'https://511on.ca/api/v2/get',
     methods: ['GET'],
@@ -57,6 +59,7 @@ export const feeds = [
       format: (v) => v === 'json',
       lang: (v) => /^(en|fr)$/.test(v),
     }),
+    inject: [{ as: 'query', name: 'key', secret: 'ON511_KEY' }],
     headers: UA,
     governor: { ratePerMinute: 6 },
     cache: CATALOGUE_CACHE,
@@ -173,15 +176,15 @@ export const feeds = [
     governor: { ratePerMinute: 60 },
   },
   {
-    // City of Austin Open Data, Socrata rows.json (City of Austin Open Data
+    // City of Austin Open Data, Socrata resource (City of Austin Open Data
     // terms, credit "City of Austin, TX: data.austintexas.gov"). A large file,
-    // hence the cache and a low rate.
-    // Per the reference implementation, not live-tested here.
+    // hence the cache and a low rate. Checked Dec 2026: the old rows.json
+    // download answers 410 (retired); this one is its successor.
     id: 'austin',
-    baseUrl: 'https://data.austintexas.gov/api/views',
+    baseUrl: 'https://data.austintexas.gov/resource',
     methods: ['GET'],
-    allowPaths: [exactPath('/api/views/b4k4-adkb/rows.json')],
-    allowQuery: queryExactly({ accessType: (v) => v === 'DOWNLOAD' }),
+    allowPaths: [exactPath('/resource/b4k4-adkb.json')],
+    allowQuery: queryExactly({ $limit: (v) => v === '5000' }),
     headers: UA,
     governor: { ratePerMinute: 4 },
     cache: CATALOGUE_CACHE,

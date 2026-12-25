@@ -9,6 +9,20 @@
 // No Cesium import: it only calls scene.requestRender().
 
 const pacers = new WeakMap(); // scene -> { claims: Map<fps, count>, timer, fps }
+const looped = new WeakSet(); // scenes whose render loop reads animationFps itself
+
+/**
+ * The scene's own render loop (core/scene/renderLoop.js) draws at the claimed
+ * rate from now on, on the display's frames: no timer here.
+ */
+export function drivenByLoop(scene, on) {
+  if (on) looped.add(scene);
+  else looped.delete(scene);
+  const st = pacers.get(scene);
+  if (!st) return;
+  st.fps = -1; // whatever it was, set it up again
+  retick(scene, st);
+}
 
 function retick(scene, st) {
   let fps = 0;
@@ -18,7 +32,8 @@ function retick(scene, st) {
   st.timer = null;
   st.fps = fps;
   if (fps > 0) {
-    st.timer = setInterval(() => scene.requestRender(), Math.round(1000 / fps));
+    if (!looped.has(scene))
+      st.timer = setInterval(() => scene.requestRender(), Math.round(1000 / fps));
     scene.requestRender();
   }
 }

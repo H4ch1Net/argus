@@ -2,9 +2,10 @@
 // tile stream instead of a REST feed).
 //
 // The Google Maps Platform key is server-side only; the browser talks to
-// /tiles/google/<path> and the proxy forwards to tile.googleapis.com with ?key=
-// injected. The upstream host is pinned, so there is no SSRF surface (the client
-// chooses only the sub-path, never the host).
+// /tiles/google/v1/3dtiles/... and the proxy forwards to tile.googleapis.com
+// with ?key= injected. Host and path are pinned and checked again on the built
+// URL, redirects are not followed, and only the session travels in the query:
+// the key can go nowhere else.
 //
 // Google returns tileset JSON whose child/content URIs are root-absolute
 // ("/v1/3dtiles/..."). Those would resolve against the proxy origin and lose the
@@ -15,10 +16,30 @@
 // toggle degrades honestly rather than appearing to work.
 
 import { corsHeaders } from './cors.js';
-import { sendJson } from './respond.js';
+import { SAFE_HEADERS, readUpstream, sendJson } from './respond.js';
 
 const GOOGLE_TILES_ORIGIN = 'https://tile.googleapis.com';
 const PREFIX = '/tiles/google';
+/** What the router matches: with the slash, or 'google.evil.example' would. */
+export const TILES_PREFIX = `${PREFIX}/`;
+const TILE_PATH = /^\/v1\/3dtiles\/[\w./~-]+$/;
+const MAX_TILE = 32 * 1024 * 1024;
+
+/**
+ * The broker's budget (lib/governor.js). Google bills per root tileset (a
+ * session of up to three hours) with the first 1,000 a month free: 30 a day
+ * stays inside that. The tiles of a session cost nothing more; their rate is
+ * held to what one busy view asks for.
+ */
+export const GOOGLE_TILES_FEED = Object.freeze({
+  id: 'google-tiles',
+  governor: {
+    ratePerMinute: 6000,
+    creditBudget: 30,
+    creditWindowMs: 24 * 60 * 60 * 1000,
+    creditCost: (path) => (path === '/v1/3dtiles/root.json' ? 1 : 0),
+  },
+});
 
 /**
  * Rewrite root-absolute Google tile URIs so they keep the /tiles/google prefix,
@@ -32,14 +53,45 @@ export function rewriteTilesetUris(text) {
 }
 
 /**
+ * The upstream URL for a request path and query, without the key; null when it
+ * is not a Google 3D tile.
+ */
+export function googleTileUrl(pathname, searchParams) {
+  if (!pathname.startsWith(TILES_PREFIX)) return null;
+  const sub = pathname.slice(PREFIX.length);
+  if (!TILE_PATH.test(sub)) return null;
+  const target = new URL(sub, GOOGLE_TILES_ORIGIN);
+  if (target.origin !== GOOGLE_TILES_ORIGIN || !TILE_PATH.test(target.pathname))
+    return null;
+  const session = searchParams.get('session');
+  if (session) target.searchParams.set('session', session);
+  return target;
+}
+
+/**
  * Handle a /tiles/google/... request.
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
- * @param {{ config: object, env?: NodeJS.ProcessEnv }} ctx
+ * @param {{ config: object, env?: NodeJS.ProcessEnv, governor?: object|null,
+ *   fetchImpl?: typeof fetch }} ctx
  */
-export async function handleGoogleTiles(req, res, { config, env = process.env }) {
+export async function handleGoogleTiles(
+  req,
+  res,
+  { config, env = process.env, governor = null, fetchImpl = fetch },
+) {
   const cors = corsHeaders(req, config.cors);
   try {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { error: 'GET only' }, cors);
+      return;
+    }
+    const url = new URL(req.url, 'http://proxy.local');
+    const target = googleTileUrl(url.pathname, url.searchParams);
+    if (!target) {
+      sendJson(res, 403, { error: 'not a Google 3D tile' }, cors);
+      return;
+    }
     const key = env.GOOGLE_MAPS_API_KEY;
     if (!key) {
       sendJson(
@@ -50,12 +102,11 @@ export async function handleGoogleTiles(req, res, { config, env = process.env })
       );
       return;
     }
-
-    const url = new URL(req.url, 'http://proxy.local');
-    const sub = url.pathname.slice(PREFIX.length) || '/';
-    const target = new URL(GOOGLE_TILES_ORIGIN + sub);
-    // Carry through the client query (e.g. session=...), then inject the key.
-    for (const [k, v] of url.searchParams) target.searchParams.set(k, v);
+    const verdict = governor?.acquire(GOOGLE_TILES_FEED.id, target.pathname);
+    if (verdict && !verdict.ok) {
+      sendJson(res, verdict.status, { error: verdict.message }, cors);
+      return;
+    }
     target.searchParams.set('key', key);
 
     const controller = new AbortController();
@@ -63,12 +114,16 @@ export async function handleGoogleTiles(req, res, { config, env = process.env })
     let up;
     let buf;
     try {
-      up = await fetch(target, {
+      up = await fetchImpl(target, {
         headers: { accept: req.headers['accept'] || '*/*' },
         signal: controller.signal,
-        redirect: 'follow',
+        redirect: 'manual',
       });
-      buf = Buffer.from(await up.arrayBuffer());
+      if (up.status >= 300 && up.status < 400) throw new Error('redirect refused');
+      buf = await readUpstream(up, MAX_TILE, () => new Error('tile too large'));
+    } catch (err) {
+      governor?.refund(GOOGLE_TILES_FEED.id, verdict);
+      throw err;
     } finally {
       clearTimeout(timer);
     }
@@ -79,7 +134,7 @@ export async function handleGoogleTiles(req, res, { config, env = process.env })
       buf = Buffer.from(rewriteTilesetUris(buf.toString('utf8')), 'utf8');
     }
 
-    const outHeaders = { ...cors, 'content-length': buf.length };
+    const outHeaders = { ...cors, ...SAFE_HEADERS, 'content-length': buf.length };
     if (ct) outHeaders['content-type'] = ct;
     const cc = up.headers.get('cache-control');
     if (cc) outHeaders['cache-control'] = cc;

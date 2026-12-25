@@ -41,7 +41,7 @@ export async function mountShell(root, bootOpts = {}) {
     intel: h('div.argus-pane'),
     setup: h('div.argus-pane'),
   };
-  const sheet = createBottomSheet({ peekHeight: 58 });
+  const sheet = createBottomSheet({ peekHeight: 70 });
   const tabs = createTabs({
     tabs: [
       { id: 'layers', label: 'LAYERS', pane: panes.layers },

@@ -75,7 +75,7 @@ export function createTrackingOverlay(viewer, { getLayers, places = [], labelFor
   host.appendChild(canvas);
   const g = canvas.getContext('2d');
 
-  const opts = { density: 'med', cities: true, frame: true };
+  const opts = { density: 'med', cities: true, frame: true, mesh: true };
   const insets = { top: 0, right: 0, bottom: 0, left: 0 };
   let dpr = 1;
   let w = 0;
@@ -323,7 +323,7 @@ export function createTrackingOverlay(viewer, { getLayers, places = [], labelFor
     }
     layoutLabels();
     if (opts.cities) drawCities();
-    drawMesh();
+    if (opts.mesh) drawMesh();
     drawVectors();
     drawBoxes();
     if (hub?.visible) drawHub(now);

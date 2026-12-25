@@ -6,6 +6,7 @@
 
 import { decodeTile } from './mvt.js';
 import { WANT, sourceFor, drawBase, placeLabels, drawLabels } from './render.js';
+import { streetPieces } from './streets.js';
 
 /** A tiny LRU map. */
 function lru(max) {
@@ -113,8 +114,12 @@ export function createTileEngine({
     return canvas;
   }
 
+  /** The named road pieces of one zoom-14 tile (./streets.js). */
+  const streets = async (x, y) => streetPieces(await source(14, x, y), x, y);
+
   return {
     render,
+    streets,
     stats: () => ({
       decoded: tiles.size,
       placements: labels.size,
