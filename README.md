@@ -16,6 +16,7 @@ Status: Round 7 ran the app on real CesiumJS (headless Chromium with software We
 - Earthquakes, fire hotspots and perimeters, cyclones with forecast cones and tracks, wind, and weather imagery.
 - Public traffic cameras, public webcams, border wait times, traffic flow and incidents.
 - Surveillance infrastructure: where cameras and ALPR readers are, traffic lights, data centres, dams, and submarine cables.
+- ctOS tools: SCAN a zone for city infrastructure and mapped cameras facing the spot, index what you find, and hop from one public traffic camera to the next.
 - Internet telemetry: BGP activity, certificate transparency issuance, Tor relays, and Shodan exposure snapshots.
 - Search (places, addresses and street crossings such as "Highway 111 and Golf Center Pkwy"), saved places, routing and distances, plus an OSINT console that takes an IP, domain or ASN and shows its routing, registry, geography and exposure.
 

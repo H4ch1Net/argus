@@ -174,3 +174,20 @@
   padding-top: 10px;
   padding-bottom: 10px;
 }
+
+/* SCAN and CAMERA HOP: in thumb reach above the sheet, so the spot itself, in
+   the middle of the map, stays in view. */
+.argus-shell-mobile .argus-float > .ct-scan,
+.argus-shell-mobile .argus-float > .ct-hop {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: calc(env(safe-area-inset-bottom) + 78px);
+  width: auto;
+}
+.argus-shell-mobile .argus-float > .ct-scan {
+  max-height: 34vh;
+}
+.argus-shell-mobile .ct-hop__still {
+  height: min(24vh, 215px);
+}

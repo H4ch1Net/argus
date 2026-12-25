@@ -374,6 +374,19 @@ async function setupScene(app, splash) {
     sources: {},
     // One tile loader for the Landmarks layer and TOOLS > LANDMARKS.
     landmarks: proxyClient ? createLandmarksLoader({ proxyClient }) : null,
+    // The same for the City network and Surveillance layers, SCAN and the
+    // camera count of a route: made with the first that needs one.
+    loaders: {},
+    loader(key) {
+      return (osm.loaders[key] ??=
+        key === 'citynodes'
+          ? import('./core/layers/citynodes/parse.js').then((m) =>
+              m.createCityNodesLoader({ proxyClient }),
+            )
+          : import('./core/layers/surveillance/source.js').then((m) =>
+              m.createSurveillanceLoader({ proxyClient }),
+            ));
+    },
     middle: () => {
       const cv = app.viewer.scene.canvas;
       return windowToLatLon(app.viewer, {
@@ -1053,6 +1066,7 @@ async function setupScene(app, splash) {
           'surveillance',
           createSurveillanceSource({
             proxyClient: c,
+            loader: await osm.loader('surveillance'),
             anchor: osm.anchor,
             onUpdate: () => osm.refresh('surveillance'),
             // NEAREST needs only the tiles around the anchor; ALL IN VIEW more.
@@ -1067,6 +1081,34 @@ async function setupScene(app, splash) {
         import.meta.env.DEV
           ? import('./core/layers/surveillance/mockSource.js').then((m) =>
               m.createSurveillanceMockSource({ viewer: app.viewer }),
+            )
+          : Promise.resolve(null),
+    },
+    {
+      key: 'citynodes',
+      group: 'Infrastructure',
+      label: 'City network',
+      loadDef: () =>
+        import('./core/layers/citynodes/definition.js').then((m) =>
+          m.createCityNodesDefinition({ tier: app.tier, scope: osm.scope('citynodes') }),
+        ),
+      // OSM radio masts, exchanges, data centres, power, water, sirens and
+      // sensors; each tile fetched once, kept a day; shared with SCAN.
+      proxy: async () => {
+        const { createCityNodesSource } =
+          await import('./core/layers/citynodes/parse.js');
+        return osm.keep(
+          'citynodes',
+          createCityNodesSource(await osm.loader('citynodes'), {
+            anchor: osm.anchor,
+            onUpdate: () => osm.refresh('citynodes'),
+          }),
+        );
+      },
+      mock: () =>
+        import.meta.env.DEV
+          ? import('./core/layers/citynodes/mockSource.js').then(
+              (m) => async (query) => m.mockCityNodes(query?.bbox ?? osm.view()),
             )
           : Promise.resolve(null),
     },
@@ -2480,6 +2522,8 @@ async function setupScene(app, splash) {
   });
   app.mount('setup', setup.el);
   let keyHelpRef = null;
+  let scanner = null; // SCAN and CAMERA HOP, made with TOOLS below
+  let camHop = null;
 
   // Keyboard shortcuts and the "?" list (core/ui/shortcuts.js).
   const shortcuts = await import('./core/ui/shortcuts.js');
@@ -2512,6 +2556,8 @@ async function setupScene(app, splash) {
     next: () => stepContact(1),
     prev: () => stepContact(-1),
     preset: (i) => PRESETS[i] && runPreset(PRESETS[i]),
+    scan: () => scanner?.scan(),
+    hop: () => camHop?.toggle(),
   });
 
   // Assemble VIEW: the groups that have something, then MORE (folded), its
@@ -2672,7 +2718,11 @@ async function setupScene(app, splash) {
       pick: (pos) => sketchMod.windowToLatLon(app.viewer, pos),
       demo: !proxyClient,
       // On the phone the sheet makes way for the preview and the drive.
-      onActive: () => app.collapseSheet?.(),
+      onActive: () => {
+        app.collapseSheet?.();
+        scanner?.close();
+        camHop?.close();
+      },
       // WHAT'S HERE and WHERE TO: saved places, recents, the pressed point.
       places: placesStore,
       recents: recentPlaces,
@@ -2686,6 +2736,26 @@ async function setupScene(app, splash) {
           : `${location.origin}${location.pathname}${encodeShareHash({
               camera: { lat: p.lat, lon: p.lon, alt: 1200, heading: 0, pitch: -90 },
             })}`,
+      // CAMERAS: the mapped cameras each route passes (at most 9 areas of
+      // about 10 km, from the start: a longer route says "+").
+      countCameras: proxyClient
+        ? async (route) => {
+            const [loader, { camerasAlong }, t] = await Promise.all([
+              osm.loader('surveillance'),
+              import('./core/scan/model.js'),
+              import('./core/layers/overpass/tiles.js'),
+            ]);
+            const all = t.tilesAlong(route.geometry, loader.tileDeg);
+            const tiles = all.slice(0, 9);
+            loader.want(tiles, 'route');
+            const lists = await Promise.all(tiles.map((x) => loader.load(x)));
+            if (lists.every((l) => !l)) throw new Error('no camera data');
+            return {
+              ...camerasAlong(route.geometry, t.mergeTiles(lists)),
+              partial: all.length > tiles.length || lists.some((l) => !l),
+            };
+          }
+        : null,
       // A saved place shows on the map.
       onSaved: () => {
         if (!manager.isEnabled('myplaces')) manager.enable('myplaces');
@@ -2918,6 +2988,149 @@ async function setupScene(app, splash) {
   });
   intel.push(watchTool.el);
 
+  // SCAN and CAMERA HOP (core/ui/scanner.js, camHop.js): the city's own
+  // infrastructure, read from the map and the agencies' published stills.
+  if (!car) {
+    const [
+      { createScanner },
+      { createCamHop },
+      { createScanPulse },
+      { createNodeIndex },
+      { loadAround: around, viewSizeKm: sizeOf, bboxAround },
+      { formatDistance: fmtDist },
+    ] = await Promise.all([
+      import('./core/ui/scanner.js'),
+      import('./core/ui/camHop.js'),
+      import('./core/scene/scanPulse.js'),
+      import('./core/scan/nodeIndex.js'),
+      import('./core/layers/overpass/tiles.js'),
+      import('./core/settings/store.js'),
+    ]);
+    const distance = (m) => fmtDist(m, settings?.get('units'));
+    const loadCity = async (key, at, km) => {
+      if (proxyClient) return around(await osm.loader(key), at, km);
+      const none = { items: [], failed: 0 };
+      if (!import.meta.env.DEV) return none;
+      if (key === 'citynodes') {
+        const [m, p] = await Promise.all([
+          import('./core/layers/citynodes/mockSource.js'),
+          import('./core/layers/citynodes/parse.js'),
+        ]);
+        return { items: p.parseCityNodes(m.mockCityNodes(bboxAround(at, 2))), failed: 0 };
+      }
+      const [m, p] = await Promise.all([
+        import('./core/layers/surveillance/mockSource.js'),
+        import('./core/layers/surveillance/parse.js'),
+      ]);
+      const raw = await m.createSurveillanceMockSource({ viewer: app.viewer })({
+        bbox: bboxAround(at, 1),
+      });
+      return { items: p.parseSurveillance(raw), failed: 0 };
+    };
+    scanner = createScanner({
+      centre: osm.anchor,
+      following: followFix,
+      viewKm: () => sizeOf(osm.view()).across,
+      contacts: () => {
+        const out = [];
+        for (const { key, layer } of manager.active()) {
+          const label = manager.list().find((l) => l.key === key)?.label ?? key;
+          layer.forEachRecord?.((target, n) => {
+            if (!Number.isFinite(n?.position?.latitude)) return;
+            out.push({
+              key,
+              label,
+              n,
+              target,
+              title: String(n.meta?.callsign || n.meta?.name || label).trim(),
+            });
+          });
+        }
+        return out;
+      },
+      loadNodes: (at, km) => loadCity('citynodes', at, km),
+      loadCameras: (at, km) => loadCity('surveillance', at, km),
+      index: createNodeIndex(placesStorage),
+      pulse: createScanPulse(app.viewer, {
+        insets: () => overlay.geometry().insets,
+        avoid: () => scanner?.el.getBoundingClientRect() ?? null,
+      }),
+      open: async (item) => {
+        orbit.stop();
+        tracker.unfollow?.();
+        camera.flyAround({
+          longitude: item.lon,
+          latitude: item.lat,
+          range: 700,
+          pitch: -50,
+          duration: 1.2,
+        });
+        if (item.target) return tracking.selectQuiet(item.target);
+        if (!manager.isEnabled(item.key)) await manager.enable(item.key);
+        // Its layer may need a moment to hold it.
+        for (let i = 0; i < 20; i += 1) {
+          const rec = manager.getLayer(item.key)?.getRecord(item.n.id);
+          if (rec?.entity) return tracking.selectQuiet(rec.entity);
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      },
+      armTap,
+      notify,
+      formatDistance: distance,
+      autoSync: settings?.get('autoSync') === true,
+      onAutoSync: (on) => settings?.set('autoSync', on),
+      onOpen: () => {
+        camHop?.close();
+        app.collapseSheet?.();
+      },
+    });
+    camHop = createCamHop({
+      cameras: () => {
+        const out = [];
+        manager.getLayer('trafficcams')?.forEachRecord?.((target, n) =>
+          out.push({
+            id: String(n.id),
+            lat: n.position.latitude,
+            lon: n.position.longitude,
+            target,
+            title: String(n.meta?.name || n.meta?.title || 'Traffic camera'),
+            detail: String(n.meta?.provider || ''),
+            image: () =>
+              manager.getLayer('trafficcams')?.getRecord(n.id)?.cardModel?.image ?? null,
+          }),
+        );
+        return out;
+      },
+      ensure: async () => {
+        if (!manager.isEnabled('trafficcams')) await manager.enable('trafficcams');
+      },
+      centre: osm.anchor,
+      loadStill: loadPreviewStill,
+      flyTo: (c) => {
+        orbit.stop();
+        tracker.unfollow?.();
+        camera.flyAround({
+          longitude: c.lon,
+          latitude: c.lat,
+          range: 1100,
+          pitch: -50,
+          duration: 1,
+        });
+      },
+      select: (t) => tracking.selectQuiet(t),
+      notify,
+      formatDistance: distance,
+      onOpen: () => {
+        scanner?.close();
+        app.collapseSheet?.();
+      },
+    });
+    app.mount('float', scanner.el);
+    app.mount('float', camHop.el);
+    intel.push(scanner.menu, camHop.menu);
+    if (dev && window.__argus) Object.assign(window.__argus, { scanner, camHop });
+  }
+
   // SITUATION TOUR: the ambient mode, round the hotspots of the layers on.
   const tour = createTourTool({
     getEntries: () => {
@@ -3099,7 +3312,15 @@ async function setupScene(app, splash) {
   // Mount TOOLS by section title: the everyday tools first, each folded to
   // one line (ROUTE open), anything not named here after them, then one MORE
   // for the rest. Data credits live in SETUP.
-  const TOOLS_FIRST = ['ROUTE', 'MY PLACES', 'LANDMARKS', 'DRAW + MEASURE', 'SHARE'];
+  const TOOLS_FIRST = [
+    'ROUTE',
+    'SCANNER',
+    'CAMERA HOP',
+    'MY PLACES',
+    'LANDMARKS',
+    'DRAW + MEASURE',
+    'SHARE',
+  ];
   const TOOLS_MORE = [
     'SCENES',
     'WATCH AREAS',
@@ -3164,6 +3385,7 @@ async function setupScene(app, splash) {
     'stack',
     createZoomControls({
       camera,
+      scan: scanner ? () => scanner.scan() : null,
       geo: app.geo?.(camera, {
         beforeFollow: () => {
           tracker?.unfollow?.();

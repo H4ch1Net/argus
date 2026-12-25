@@ -1,0 +1,177 @@
+/* SCAN (core/ui/scanner.js) and CAMERA HOP (core/ui/camHop.js), ctOS. */
+.ct-scan,
+.ct-hop {
+  width: min(360px, 100%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ct-scan[hidden],
+.ct-hop[hidden],
+.ct-scan [hidden],
+.ct-hop [hidden] {
+  display: none;
+}
+.ct-scan {
+  max-height: min(46vh, 420px);
+}
+.ct-scan__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 0 var(--row-pad-x);
+  border-bottom: 1px solid var(--backgroundBright);
+  color: var(--textPrimary);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+.ct-scan__head > :first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ct-scan__x {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  background: transparent;
+  color: var(--textPrimaryDim);
+  font-size: 18px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.ct-scan__x:hover,
+.ct-scan__x:focus-visible {
+  color: var(--textPrimary);
+  background: var(--surface-glass);
+  outline: none;
+}
+.ct-scan__body {
+  overflow-y: auto;
+  padding: 8px 0;
+  touch-action: pan-y;
+}
+.ct-scan__line {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px var(--row-pad-x);
+  color: var(--textPrimaryDim);
+  font-size: 11.5px;
+}
+.ct-scan__line > b {
+  color: var(--textPrimary);
+  font-weight: 600;
+  text-align: right;
+}
+.ct-scan__line.is-ok > b {
+  color: var(--success);
+}
+.ct-scan__line.is-high > b {
+  color: var(--error);
+}
+.ct-scan__bar {
+  height: 3px;
+  margin: 3px var(--row-pad-x) 7px;
+  background: var(--backgroundBright);
+}
+.ct-scan__bar > i {
+  display: block;
+  height: 100%;
+  background: var(--success);
+}
+.ct-scan__sub {
+  padding: 9px var(--row-pad-x) 3px;
+  color: var(--textSecondary);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+}
+.ct-scan__kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 3px var(--row-pad-x);
+  font-size: 11px;
+  color: var(--textPrimaryDim);
+}
+.ct-scan__kinds b {
+  color: var(--textPrimary);
+}
+
+/* The hop viewer: the still first, the controls in thumb reach under it. */
+.ct-hop__still {
+  position: relative;
+  height: min(30vh, 215px);
+  background: #000;
+  overflow: hidden;
+}
+.ct-hop__still img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.ct-hop__still img.is-in {
+  animation: ct-hop-in 320ms steps(5) both;
+}
+@keyframes ct-hop-in {
+  0% {
+    opacity: 0;
+    transform: translateX(-14px) scaleY(1.06);
+    filter: contrast(2.4) grayscale(1);
+  }
+  40% {
+    opacity: 1;
+    transform: translateX(9px);
+  }
+  70% {
+    transform: translateX(-4px);
+    filter: contrast(1.5) grayscale(0.6);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+.ct-hop__note {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--textPrimaryDim);
+  letter-spacing: 0.1em;
+}
+.ct-hop__meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px var(--row-pad-x);
+  color: var(--textPrimaryDim);
+  font-size: 10.5px;
+}
+.ct-hop__keys {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  border-top: 1px solid var(--backgroundBright);
+}
+.ct-hop__keys > .ct-btn {
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 2px;
+  border: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ct-hop__still img.is-in {
+    animation: none;
+  }
+}
+/* A short, wide window (a phone on its side). */
+@media (max-height: 480px) {
+  .ct-hop__still {
+    height: 38vh;
+  }
+}

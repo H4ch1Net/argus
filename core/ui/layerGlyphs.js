@@ -52,6 +52,7 @@ const LAYER_GLYPH = {
   tor: 'exit',
   gdelt: 'news',
   signals: 'signal',
+  citynodes: 'mast',
   simtraffic: 'vehicle',
   waze: 'report',
   streetphotos: 'photo',

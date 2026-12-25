@@ -194,9 +194,16 @@ export function createStreetNames(
     }
   }
 
+  // The last name drawn leaves the context turned and moved to its street:
+  // clear in canvas pixels, or part of the names stays on screen for good.
+  function wipe() {
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, canvas.width, canvas.height);
+  }
+
   function draw() {
     if (!on || !pieces.length || !near()) {
-      if (drawn) g.clearRect(0, 0, canvas.width, canvas.height);
+      if (drawn) wipe();
       drawn = false;
       return;
     }
@@ -205,8 +212,7 @@ export function createStreetNames(
       chosenAt = now;
       choose();
     }
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.clearRect(0, 0, w, h);
+    wipe();
     drawn = true;
     g.font = FONT;
     g.textAlign = 'center';

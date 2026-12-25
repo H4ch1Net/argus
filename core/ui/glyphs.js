@@ -807,6 +807,47 @@ const OSM_SHAPES = {
     g.strokeRect(3.4, 6.9, 9.2, 7.6);
     g.fillRect(5, 8.6, 6, 2.2);
   },
+  // A lattice mast throwing two waves: radio masts (city network).
+  mast: (g) => {
+    for (const [stroke, w] of [
+      [KEYLINE, 3.6],
+      [INK, 1.4],
+    ]) {
+      g.strokeStyle = stroke;
+      g.lineWidth = w;
+      g.beginPath();
+      g.moveTo(4, 14.5);
+      g.lineTo(8, 5);
+      g.lineTo(12, 14.5);
+      g.moveTo(5.6, 11);
+      g.lineTo(10.4, 11);
+      g.moveTo(4.6, 1.8);
+      g.lineTo(3, 4.6);
+      g.lineTo(4.6, 7.4);
+      g.moveTo(11.4, 1.8);
+      g.lineTo(13, 4.6);
+      g.lineTo(11.4, 7.4);
+      g.stroke();
+    }
+    g.fillStyle = INK;
+    g.fillRect(6.8, 3.4, 2.4, 2.4);
+  },
+  // A bolt: power (substations, plants).
+  bolt: (g) => {
+    g.beginPath();
+    g.moveTo(9.6, 1);
+    g.lineTo(3.4, 9);
+    g.lineTo(7.4, 9);
+    g.lineTo(6.2, 15);
+    g.lineTo(12.6, 6.6);
+    g.lineTo(8.6, 6.6);
+    g.closePath();
+    g.strokeStyle = KEYLINE;
+    g.lineWidth = 2.6;
+    g.stroke();
+    g.fillStyle = INK;
+    g.fill();
+  },
   // A signal head: housing and three lamps, the top one lit: traffic lights.
   signal: (g) => {
     g.fillStyle = KEYLINE;

@@ -154,3 +154,8 @@
     --target-w: 300px;
   }
 }
+
+.argus-float > .ct-scan,
+.argus-float > .ct-hop {
+  width: 360px;
+}

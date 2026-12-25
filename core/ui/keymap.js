@@ -16,6 +16,8 @@ export const SHORTCUTS = Object.freeze([
   { keys: ['N', 'P'], label: 'Next / previous contact' },
   { keys: ['F'], label: 'Follow the target' },
   { keys: ['C'], label: 'Cockpit (ride along)' },
+  { keys: ['S'], label: 'Scan the zone' },
+  { keys: ['J'], label: 'Camera hop (traffic cameras)' },
   { keys: ['O'], label: 'Orbit the middle of the view' },
   { keys: ['H'], label: 'Intel HUD' },
   { keys: ['D'], label: 'Tracking box density' },
@@ -45,6 +47,10 @@ export function actionForKey(e) {
       return 'clean';
     case 'd':
       return 'density';
+    case 's':
+      return 'scan';
+    case 'j':
+      return 'hop';
     case 'n':
     case ']':
       return 'next';

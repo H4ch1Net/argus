@@ -23,9 +23,10 @@ const GEO_TITLES = {
  * @param {{ camera: { zoomStep: (dir: number) => void, northUp?: Function,
  *   toggleTilt?: Function, flyHome?: Function },
  *   geo?: { press: () => any, recenter?: () => any,
- *     subscribe: (fn: (s: { state: string, note: string }) => void) => any } | null }} opts
+ *     subscribe: (fn: (s: { state: string, note: string }) => void) => any } | null,
+ *   scan?: () => void }} opts
  */
-export function createZoomControls({ camera, geo }) {
+export function createZoomControls({ camera, geo, scan }) {
   const el = h('div.ct-viewstack', { role: 'group', 'aria-label': 'View controls' });
 
   const cell = (label, aria, extra = {}) =>
@@ -69,6 +70,7 @@ export function createZoomControls({ camera, geo }) {
     );
   if (camera.flyHome)
     el.append(cell('⌂', 'Whole Earth', { onclick: () => camera.flyHome() }));
+  if (scan) el.append(cell('SCAN', 'Scan the zone', { onclick: () => scan() }));
   if (geo) {
     // GEO (core/geo/geoControl.js): its state shows on the cell, with a short
     // note beside it (accuracy, LOCATING, HEADING UP, DENIED) that fades;
