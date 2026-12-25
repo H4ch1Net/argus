@@ -1191,3 +1191,27 @@ The app's page now has a content security policy. Held as they were: path traver
 
 - Everything marked "only the owner's car can confirm" above.
 - Turn instructions are shown, not spoken.
+
+## Phase P: round 13, ctOS tools
+
+The owner: "Some streets get stuck on the screen (avenue 49-av 50) and so on. Add more stuff and mechanics and features. Innovate, remember this is ctos and watch dogs style so some tools would be cool or info".
+
+### Stuck street names
+
+Zooming out past 4.5 km clears the street name canvas. The clear ran in the turned and moved coordinates of the last name drawn, so it missed part of the canvas, and nothing cleared it again. Reproduced in the harness: 16,381 text pixels left before the fix, 0 after (phone and desktop). The same mistake was looked for in every other canvas: none has it.
+
+### New
+
+| Tool                  | What it does                                                                                                                                                                                                                                      | Where                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| SCAN                  | A pulse from you (while following) or the middle of the view tags what it reaches, then a zone report: how many mapped cameras face the spot, cameras and plate readers within 500 m, city nodes, live contacts, the nearest nodes                | SCAN in the view stack, S, TOOLS > SCANNER (PICK SPOT) |
+| SYNC and access level | Nodes a scan finds join an index kept on the device; the report shows the sector's share found, and the total raises an access level (VISITOR to ROOT). AUTO SYNC (off by default) indexes nodes you pass within 300 m while the view follows you | The report, TOOLS > SCANNER                            |
+| City network layer    | Radio masts, exchanges, data centres, substations, plants, water works, sirens, monitoring stations and street cabinets from OpenStreetMap                                                                                                        | LAYERS > INFRASTRUCTURE                                |
+| CAMERA HOP            | The nearest public traffic camera's still, then the next one north, south, east or west, or by itself (AUTO)                                                                                                                                      | J, TOOLS > CAMERA HOP                                  |
+| Cameras on a route    | CAMERAS on the route card counts the mapped cameras and plate readers within 35 m of each route                                                                                                                                                   | Route preview                                          |
+
+Code: `core/scan/` (pure, tested), `core/layers/citynodes/`, `core/scene/scanPulse.js`, `core/ui/scanner.js`, `core/ui/camHop.js`. One tile loader per kind serves the layer, the scan and the route count.
+
+Guardrails: infrastructure and assets only. Exposure is geometry on facings mapped in OpenStreetMap; stills are shown as published and never analysed; nothing contacts a device; the index never leaves the phone. NONE MAPPED means nobody has mapped a camera there, not that there is none.
+
+Checked in the harness with live feeds (Los Angeles): scan, node selection, hops, route count (5 cameras, 3 plate readers on 13 km). City data took 7 to 33 s on the public Overpass servers; the report opens at once and fills in. Not in the car: these tools need eyes on the screen.

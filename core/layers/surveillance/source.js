@@ -27,6 +27,17 @@ export const SURVEILLANCE_NEAREST_TILES = 4;
 /** Wider views load nothing (the nearest-n default still works up to this). */
 export const SURVEILLANCE_MAX_VIEW_KM = 160;
 
+/** The tiles themselves, shared by the layer, SCAN and the route camera count. */
+export function createSurveillanceLoader({ proxyClient, fetchTile }) {
+  return createTileLoader({
+    fetchTile: fetchTile ?? overpassFetcher(proxyClient, surveillanceQuery),
+    parse: parseSurveillance,
+    tileDeg: SURVEILLANCE_TILE_DEG,
+    ttlMs: SURVEILLANCE_TTL_MS,
+    maxTiles: SURVEILLANCE_MAX_TILES,
+  });
+}
+
 /**
  * @param {{ proxyClient: object, anchor?: () => ({ lat: number, lon: number })|null,
  *   onUpdate?: () => void, fetchTile?: (bbox: object) => Promise<object>,
@@ -41,14 +52,8 @@ export function createSurveillanceSource({
   onUpdate,
   fetchTile,
   viewTiles = SURVEILLANCE_VIEW_TILES,
+  loader = createSurveillanceLoader({ proxyClient, fetchTile }),
 }) {
-  const loader = createTileLoader({
-    fetchTile: fetchTile ?? overpassFetcher(proxyClient, surveillanceQuery),
-    parse: parseSurveillance,
-    tileDeg: SURVEILLANCE_TILE_DEG,
-    ttlMs: SURVEILLANCE_TTL_MS,
-    maxTiles: SURVEILLANCE_MAX_TILES,
-  });
   return createTiledSource(loader, {
     maxViewKm: SURVEILLANCE_MAX_VIEW_KM,
     maxViewTiles: viewTiles,

@@ -75,6 +75,8 @@ export const LAYER_INK = Object.freeze({
   gdelt: INK.dimmer,
   // Traffic lights (OSM): street furniture, a quiet pale ink.
   signals: INK.pale,
+  // City network nodes: each kind has its own ink (core/layers/citynodes).
+  citynodes: INK.mint,
   // Simulated traffic (gray vehicles; roads tint by congestion) and street
   // photos (Mapillary).
   simtraffic: INK.gray,

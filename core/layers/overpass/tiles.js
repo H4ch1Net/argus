@@ -65,6 +65,27 @@ export function tilesCovering(bbox, tileDeg) {
   return out;
 }
 
+/** The tiles a route ([lon, lat] pairs) runs through, in route order. */
+export function tilesAlong(line, tileDeg) {
+  const out = new Map();
+  const add = (lon, lat) => {
+    const p = { lamin: lat, lamax: lat, lomin: lon, lomax: lon };
+    for (const t of tilesCovering(p, tileDeg)) out.set(t.key, t);
+  };
+  line.forEach(([lon, lat], i) => {
+    add(lon, lat);
+    const next = line[i + 1];
+    if (!next) return;
+    // A long straight stretch may cross a tile between its two ends.
+    const n = Math.ceil(
+      (2 * Math.max(Math.abs(next[0] - lon), Math.abs(next[1] - lat))) / tileDeg,
+    );
+    for (let k = 1; k < n; k += 1)
+      add(lon + ((next[0] - lon) * k) / n, lat + ((next[1] - lat) * k) / n);
+  });
+  return [...out.values()];
+}
+
 /** A view's size in km: { w, h, across } (across: the square root of the area). */
 export function viewSizeKm(bbox) {
   const mid = ((bbox.lamin + bbox.lamax) / 2) * D2R;

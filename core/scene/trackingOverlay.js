@@ -47,6 +47,7 @@ const LAYER_WEIGHT = {
   shodan: 0.7,
   gdelt: 0.7,
   signals: 0.2,
+  citynodes: 0.3,
 };
 // Minimum screen gap (px) between two scan boxes: a cluster gets one box, not
 // a pile of overlapping ones.

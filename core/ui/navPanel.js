@@ -109,6 +109,8 @@ async function copyText(s) {
  *   destinations (core/places/recents.js); sketch: the globe's sketch layer
  *   (core/scene/sketch.js: the pressed point and MEASURE); shareLink: a link
  *   to a point (null: an OpenStreetMap link); onSaved: a place was saved.
+ *   countCameras: (route) => Promise<{ cameras, alpr, partial }>, the mapped
+ *   cameras beside a route (the CAMERAS button).
  */
 export function createNavPanel({
   nav,
@@ -131,6 +133,7 @@ export function createNavPanel({
   sketch = null,
   shareLink = null,
   onSaved = null,
+  countCameras = null,
 }) {
   const near0 = () => near?.() ?? null;
   const units = () => settings?.get?.('units') ?? 'metric';
@@ -644,6 +647,11 @@ export function createNavPanel({
     },
     'Fly along the route',
   );
+  const camBtn = btn(
+    'CAMERAS',
+    () => countRouteCameras(),
+    'Count the mapped cameras and plate readers beside each route (OpenStreetMap)',
+  );
 
   const modeChoice = createChoice({
     label: 'Travel mode',
@@ -703,7 +711,7 @@ export function createNavPanel({
     status,
     routeList,
     warn,
-    h('div.ct-seg.ct-nav__actions', {}, goBtn, simBtn, flyBtn),
+    h('div.ct-seg.ct-nav__actions', {}, goBtn, simBtn, flyBtn, camBtn),
     credit,
   );
 
@@ -728,6 +736,30 @@ export function createNavPanel({
     if (kind === 'busy')
       status.append(h('span.ct-spin', {}, ...Array.from({ length: 9 }, () => h('i'))));
     if (text) status.append(h('span', {}, text));
+  }
+
+  // CAMERAS: how many mapped cameras and plate readers each route passes.
+  const routeCams = new WeakMap(); // route -> { cameras, alpr, partial } | null
+  const camLabel = (c) =>
+    c
+      ? `CAM ${c.cameras}${c.partial ? '+' : ''}${c.alpr ? ` / ${c.alpr} ALPR` : ''}`
+      : 'CAM --';
+  async function countRouteCameras() {
+    const routes = nav.state.status === 'previewing' ? (nav.state.routes ?? []) : [];
+    if (!routes.length || !countCameras) return;
+    camBtn.disabled = true;
+    camBtn.textContent = 'COUNTING';
+    for (const r of routes) {
+      if (routeCams.get(r)) continue;
+      try {
+        routeCams.set(r, await countCameras(r));
+      } catch {
+        routeCams.set(r, null);
+      }
+      if (nav.state.routes?.includes(r)) renderCard(nav.state);
+    }
+    camBtn.disabled = false;
+    camBtn.textContent = 'CAMERAS';
   }
 
   function routeRow(r, i, selected) {
@@ -760,6 +792,7 @@ export function createNavPanel({
         {},
         h('span', {}, `ETA ${f.eta}`),
         h('span.ct-muted', {}, f.signals ? `SIG ${f.signals}` : 'SIG --'),
+        routeCams.has(r) ? h('span.ct-muted', {}, camLabel(routeCams.get(r))) : null,
       ),
     );
   }
@@ -814,6 +847,8 @@ export function createNavPanel({
         : 'GO follows your own position: set FROM to ME (or use SIM)';
     simBtn.disabled = !ready;
     flyBtn.disabled = !ready || !flyAlong;
+    camBtn.hidden = !countCameras;
+    if (camBtn.textContent === 'CAMERAS') camBtn.disabled = !ready;
     creditFor(s.route);
   }
 
