@@ -4,7 +4,6 @@ import {
   aimFor,
   angleDelta,
   clamp,
-  createPace,
   ease,
   followRange,
   frameFps,
@@ -13,6 +12,7 @@ import {
   viewModeOf,
   wrap360,
 } from './model.js';
+import { createPace, frameDue } from '../core/scene/pace.js';
 
 // The follow camera of the car map: the view round the vehicle as motion.js
 // shows it, the zoom by speed and by the next turn, and the short moves
@@ -150,9 +150,7 @@ export function createFollowView(viewer, { motion, anchor, turnZoom = () => 1 })
   function step() {
     if (!on || !awake) return;
     const now = performance.now();
-    // 4 ms early is this frame, not the next: display frames never land on
-    // the interval to the millisecond.
-    if (last && now - lastAt < 1000 / pace.limit(wantFps) - 4) return;
+    if (last && !frameDue(now - lastAt, pace.limit(wantFps))) return;
     const car = motion.at(now);
     if (!car) return;
     const since = now - lastAt;

@@ -23,6 +23,7 @@ const NONE = Cesium.Color.TRANSPARENT;
 const ENTRY_S = 1.2;
 const PITCH = Cesium.Math.toRadians(-38);
 const M_PER_DEG = 111_320;
+const FOLLOW_FPS = 60; // the whole map moves; core/scene/pace.js steps down to 30
 
 /**
  * @param {import('cesium').Viewer} viewer
@@ -98,7 +99,7 @@ export function createNavView(
 
   // --- follow camera -------------------------------------------------------------
   let following = false;
-  let claimed = false;
+  let claimed = 0; // the frame rate held for following
   const view = { along: 0, heading: 0, range: 600, lat: 0, lon: 0, set: false };
   let fixAlong = 0;
   let fixAt = 0;
@@ -117,12 +118,12 @@ export function createNavView(
     following = next;
     if (following && !claimed) {
       onFollowStart?.();
-      acquireContinuousRender(scene, fps);
-      claimed = true;
+      acquireContinuousRender(scene, FOLLOW_FPS);
+      claimed = FOLLOW_FPS;
       view.set = false;
     } else if (!following && claimed) {
-      releaseContinuousRender(scene, fps);
-      claimed = false;
+      releaseContinuousRender(scene, claimed);
+      claimed = 0;
     }
     onFollowChange?.(following);
   }

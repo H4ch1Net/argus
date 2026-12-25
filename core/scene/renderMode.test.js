@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   acquireContinuousRender,
   releaseContinuousRender,
+  drivenByLoop,
   animationFps,
 } from './renderMode.js';
 
@@ -39,4 +40,16 @@ test('the ticker requests frames while claimed and stops after', async () => {
   assert.ok(after >= 3, `requested ${after} frames`);
   await wait(40);
   assert.ok(scene.renders <= after + 1, 'no frames requested once idle');
+});
+
+test('a scene with its own render loop gets the rate, not a timer', async () => {
+  const scene = sceneStub();
+  acquireContinuousRender(scene, 100);
+  drivenByLoop(scene, true);
+  assert.equal(animationFps(scene), 100);
+  const before = scene.renders;
+  await wait(40);
+  assert.equal(scene.renders, before, 'the loop asks for the frames');
+  releaseContinuousRender(scene, 100);
+  assert.equal(animationFps(scene), 0);
 });

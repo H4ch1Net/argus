@@ -3,6 +3,7 @@ import { createBaseImageryLayer } from './imagery.js';
 import { createFreeTerrain } from './terrain.js';
 import { wireContextLossHandling } from './contextLoss.js';
 import { createOcclusionCuller } from './occlusion.js';
+import { startRenderLoop } from './renderLoop.js';
 
 // Build the Cesium Viewer for the bare globe, configured from a quality profile.
 //
@@ -17,13 +18,20 @@ import { createOcclusionCuller } from './occlusion.js';
  * @param {object} opts
  * @param {import('../capability/profile.js').qualityProfileForTier} opts.profile
  * @param {(state: { lost: boolean }) => void} [opts.onContextChange]
+ * @param {(err: Error, fatal: boolean) => void} [opts.onRenderError]
  * @returns {Promise<{ viewer: Cesium.Viewer, detach: () => void }>}
  */
-export async function createViewer(container, { profile, onContextChange } = {}) {
+export async function createViewer(
+  container,
+  { profile, onContextChange, onRenderError } = {},
+) {
   const viewer = new Cesium.Viewer(container, {
     // Free terrain baseline (flat ellipsoid) and local Natural Earth imagery.
     baseLayer: createBaseImageryLayer(),
     terrainProvider: createFreeTerrain(),
+
+    // Argus's own loop (renderLoop.js), started below.
+    useDefaultRenderLoop: false,
 
     // Render only on change. Movers will opt back into continuous render later.
     requestRenderMode: profile.requestRenderMode,
@@ -109,8 +117,10 @@ export async function createViewer(container, { profile, onContextChange } = {})
     scene.requestRender();
   });
   scene.requestRender();
+  const loop = startRenderLoop(viewer, { onError: onRenderError });
 
   const detach = () => {
+    loop.stop();
     removeProgress();
     detachContext();
     occlusion.detach();

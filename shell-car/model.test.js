@@ -11,7 +11,6 @@ import {
   courseFor,
   destination,
   distanceM,
-  createPace,
   ease,
   followRange,
   frameFps,
@@ -202,21 +201,6 @@ test('frameFps: 60 through turns, zooms and fast ground, 30 straight on, 20 cree
   assert.equal(frameFps({ pxPerS: 80 }), 60);
   assert.equal(frameFps({ pxPerS: 1 }), 20);
   assert.equal(frameFps({}), 20);
-});
-
-test('createPace gives up 60 where the phone cannot hold it, and tries again later', () => {
-  let t = 0;
-  const pace = createPace({ now: () => t });
-  for (let i = 0; i < 200; i += 1) pace.sample(17, 60);
-  assert.equal(pace.limit(60), 60);
-  // A few late frames are not a trend; a steady 30 ms is.
-  for (let i = 0; i < 90; i += 1) pace.sample(i % 5 ? 17 : 40, 60);
-  assert.equal(pace.limit(60), 60);
-  for (let i = 0; i < 180; i += 1) pace.sample(30, 60);
-  assert.equal(pace.limit(60), 30);
-  assert.equal(pace.limit(20), 20);
-  t += 61_000;
-  assert.equal(pace.limit(60), 60);
 });
 
 test('isParkedJitter holds the view still for GPS wander, not for driving', () => {

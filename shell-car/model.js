@@ -225,36 +225,6 @@ export function frameFps({ pxPerS = 0, turnDegPerS = 0, zoomPerS = 0 }) {
 }
 
 /**
- * The frame rate the phone actually keeps up. An even 30 reads smoother than
- * a 60 that keeps missing: when frames asked for at 60 come late for a while
- * (the median of the last 90 over 24 ms), 60 is off the table for a minute,
- * then tried again (twice as long after each failure, up to eight minutes).
- */
-export function createPace({ now = () => performance.now() } = {}) {
-  const N = 90;
-  const seen = [];
-  let holdUntil = 0;
-  let hold = 60_000;
-  return {
-    limit: (fps) => (now() < holdUntil ? Math.min(30, fps) : fps),
-    sample(ms, fps) {
-      if (fps < 60 || now() < holdUntil || ms > 250) return;
-      seen.push(ms);
-      if (seen.length < N) return;
-      const median = [...seen].sort((a, b) => a - b)[N >> 1];
-      seen.length = 0;
-      if (median > 24) {
-        holdUntil = now() + hold;
-        hold = Math.min(480_000, hold * 2);
-      }
-    },
-    get held() {
-      return now() < holdUntil;
-    },
-  };
-}
-
-/**
  * Whether a new fix is only GPS wander around a parked (or crawling) vehicle:
  * slow, and within the fix's own accuracy (8 to 25 m) of the last position.
  * The follow view then holds still instead of drifting, which keeps the map
