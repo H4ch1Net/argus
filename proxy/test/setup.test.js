@@ -127,14 +127,12 @@ test('a non-loopback Host is refused even over a loopback socket', async (t) => 
       req.end();
     });
 
-  // Host names the attacker's rebound domain: GET says not writable, POST is
+  // Host names the attacker's rebound domain: GET and POST are
   // refused, and nothing is written to disk.
   const spoof = { host: 'attacker.example:' + port };
   const get = await raw('GET', spoof);
-  assert.equal(get.status, 200);
-  const info = JSON.parse(get.data);
-  assert.equal(info.writable, false);
-  assert.equal(info.file, undefined);
+  assert.equal(get.status, 403);
+  assert.ok(!get.data.includes('A_KEY'), 'key names stay here');
 
   const post = await raw(
     'POST',
@@ -364,4 +362,26 @@ test('export and import keep the gates of a save', async (t) => {
   }
   assert.equal(process.env.A_KEY, 'secret-value');
   assert.ok(!fs.existsSync(file));
+});
+
+test('with a launch secret (the Android app), only its page can change or export keys', async (t) => {
+  const saved = process.env.ARGUS_SETUP_TOKEN;
+  process.env.ARGUS_SETUP_TOKEN = 'a'.repeat(64);
+  process.env.A_KEY = 'v';
+  const server = await listen(createRequestHandler({ config: loadConfig({}), feeds }));
+  t.after(() => {
+    server.close();
+    delete process.env.A_KEY;
+    if (saved === undefined) delete process.env.ARGUS_SETUP_TOKEN;
+    else process.env.ARGUS_SETUP_TOKEN = saved;
+  });
+  const post = (header) =>
+    fetch(`http://127.0.0.1:${server.address().port}/setup/keys/export`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-argus-setup': header },
+      body: JSON.stringify({ passphrase: 'correct horse battery' }),
+    }).then((r) => r.status);
+  assert.equal(await post('1'), 403);
+  assert.equal(await post('b'.repeat(64)), 403);
+  assert.equal(await post('a'.repeat(64)), 200);
 });

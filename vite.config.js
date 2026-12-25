@@ -91,6 +91,22 @@ export default defineConfig({
     port: 5173,
     proxy: forward,
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // The parts of core/ every launch uses, in one file. main.js imports
+        // them one after another (each when the last one is wired up); as some
+        // ninety files that was ninety round trips in a row, half of a phone's
+        // start. Layers stay separate: each loads when it is switched on.
+        manualChunks(id) {
+          if (/[\\/]core[\\/]layers[\\/]sdk[\\/]/.test(id)) return 'core';
+          if (/[\\/]core[\\/]layers[\\/]/.test(id)) return undefined;
+          if (/[\\/]core[\\/]scene[\\/]vector[\\/]worker/.test(id)) return undefined;
+          return /[\\/]core[\\/]/.test(id) ? 'core' : undefined;
+        },
+      },
+    },
+  },
   preview: {
     host: true,
     proxy: forward,

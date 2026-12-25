@@ -83,10 +83,10 @@ test('relay forwards sub-path + query, injects secret header, passes CORS and co
   });
 
   const r = await fetch(`${base(proxy)}/feed/echo/states/all?lamin=1`, {
-    headers: { origin: 'https://app.example', accept: 'application/json' },
+    headers: { origin: 'http://localhost:5173', accept: 'application/json' },
   });
   assert.equal(r.status, 200);
-  assert.equal(r.headers.get('access-control-allow-origin'), 'https://app.example');
+  assert.equal(r.headers.get('access-control-allow-origin'), 'http://localhost:5173');
   assert.equal(r.headers.get('content-type'), 'application/json');
   assert.equal(r.headers.get('cache-control'), 'max-age=42');
 
@@ -567,9 +567,14 @@ test('private hosts: loopback, LAN, link-local', () => {
     '[::1]',
     'fe80::1',
     'printer.local',
+    'localhost.',
+    '100.64.0.1',
+    '[::7f00:1]',
+    '[64:ff9b::7f00:1]',
+    '[::ffff:7f00:1]',
   ])
     assert.equal(isPrivateHost(h), true, h);
-  for (const h of ['example.org', '8.8.8.8', '172.32.0.1'])
+  for (const h of ['example.org', '8.8.8.8', '172.32.0.1', '100.128.0.1', '2606:4700::1'])
     assert.equal(isPrivateHost(h), false, h);
 });
 

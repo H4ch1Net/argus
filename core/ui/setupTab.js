@@ -174,7 +174,7 @@ export function createSetupTab({
       return;
     }
     const set = data.keys.filter((k) => k.set).length;
-    keyMeta.textContent = `${set}/${data.keys.length} SET`;
+    keyMeta.textContent = data.keys.length ? `${set}/${data.keys.length} SET` : '';
     keyNote.textContent = data.writable
       ? 'All optional. Saved on this device, never in the page.'
       : 'Read only here: set keys on the machine running Argus.';
@@ -274,7 +274,11 @@ export function createSetupTab({
     try {
       const r = await fetch(`${proxyBase}${route}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-argus-setup': '1' },
+        headers: {
+          'content-type': 'application/json',
+          // In the Android app the proxy asks for the secret only this page is given.
+          'x-argus-setup': window.ArgusAndroid?.setupToken?.() || '1',
+        },
         body: JSON.stringify(payload),
         cache: 'no-store',
       });

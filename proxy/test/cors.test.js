@@ -17,10 +17,10 @@ test('OPTIONS preflight returns 204 with CORS headers', async (t) => {
   t.after(() => proxy.close());
   const r = await fetch(`${base(proxy)}/feed/anything`, {
     method: 'OPTIONS',
-    headers: { origin: 'https://app.example' },
+    headers: { origin: 'http://localhost:5173' },
   });
   assert.equal(r.status, 204);
-  assert.equal(r.headers.get('access-control-allow-origin'), 'https://app.example');
+  assert.equal(r.headers.get('access-control-allow-origin'), 'http://localhost:5173');
   assert.match(r.headers.get('access-control-allow-methods'), /GET/);
 });
 

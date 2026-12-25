@@ -1,10 +1,11 @@
 // CORS shim (proxy job 3). Many public feeds send no CORS headers, so the
-// browser cannot read them directly. The proxy adds them.
-//
-// Feeds are read-only public data fetched with server-injected secrets, so the
-// browser never needs to send credentials: we do NOT set
-// Access-Control-Allow-Credentials, and defaulting to reflect-any-origin is
-// safe for this data. Operators can pin an origin allowlist via config.
+// browser cannot read them directly. The proxy adds them, for Argus's own
+// pages (lib/guard.js originAllowed): the data is public, but the budgets
+// behind it and what a home receiver hears are not every website's business.
+// The browser never needs to send credentials: we do NOT set
+// Access-Control-Allow-Credentials.
+
+import { originAllowed } from './guard.js';
 
 /**
  * @param {import('node:http').IncomingMessage} req
@@ -22,7 +23,7 @@ export function corsHeaders(req, policy) {
   if (policy.allowAnyOrigin) {
     headers['access-control-allow-origin'] = origin || '*';
     headers['vary'] = 'Origin';
-  } else if (origin && policy.origins.includes(origin)) {
+  } else if (origin && originAllowed(origin, req.headers.host, policy)) {
     headers['access-control-allow-origin'] = origin;
     headers['vary'] = 'Origin';
   }

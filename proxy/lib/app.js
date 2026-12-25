@@ -6,7 +6,8 @@ import { sendJson } from './respond.js';
 import { handlePreflight } from './cors.js';
 import { createRelayRuntime, handleRelay, resolveBaseUrl } from './relay.js';
 import { createResponseCache } from './cache.js';
-import { handleGoogleTiles } from './tiles.js';
+import { TILES_PREFIX, handleGoogleTiles } from './tiles.js';
+import { refuseForeign } from './guard.js';
 
 // A feed is "configured" (able to serve) when its credentials are actually present:
 // an OAuth2 feed needs its token manager; a feed with injected secrets needs every
@@ -65,6 +66,14 @@ export function createRequestHandler({
         });
         return;
       }
+      // Everything below but the app's own files is for Argus's pages only.
+      if (/^\/(feed|tiles|setup)\//.test(url.pathname)) {
+        const why = refuseForeign(req, config.cors);
+        if (why) {
+          sendJson(res, 403, { error: why });
+          return;
+        }
+      }
       // The SETUP tab: which keys are set, saving new ones, and the encrypted
       // export / import of them (loopback only).
       if (
@@ -87,8 +96,8 @@ export function createRequestHandler({
         return;
       }
       // Google Photorealistic 3D Tiles broker (key server-side; host-pinned).
-      if (url.pathname.startsWith('/tiles/google')) {
-        await handleGoogleTiles(req, res, { config });
+      if (url.pathname.startsWith(TILES_PREFIX)) {
+        await handleGoogleTiles(req, res, { config, governor });
         return;
       }
       // The built web app, when this proxy also serves it (same-origin mode).

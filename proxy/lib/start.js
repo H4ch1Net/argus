@@ -11,6 +11,8 @@ import { createServer } from './createServer.js';
 import { createTokenManager } from './oauth.js';
 import { createGovernor } from './governor.js';
 import { createStaticHandler } from './static.js';
+import { refuseForeign } from './guard.js';
+import { GOOGLE_TILES_FEED } from './tiles.js';
 import { feeds as feedRegistry } from '../feeds.js';
 
 /**
@@ -43,15 +45,21 @@ function buildTokenManagers(feeds, env, warn) {
  * Attach the websocket consumers (AIS, BGP, CT). They need the `ws` package; if
  * it is not installed the HTTP relay still works and the push feeds are skipped.
  */
-async function attachWebsockets(server, env, warn) {
+async function attachWebsockets(server, env, warn, cors) {
   const attached = [];
   try {
-    const [{ attachAisWebsocket }, { attachRisWebsocket }, { attachCtWebsocket }] =
-      await Promise.all([
-        import('./ais.js'),
-        import('./risLive.js'),
-        import('./certStream.js'),
-      ]);
+    const [
+      { attachAisWebsocket },
+      { attachRisWebsocket },
+      { attachCtWebsocket },
+      { guardUpgrades },
+    ] = await Promise.all([
+      import('./ais.js'),
+      import('./risLive.js'),
+      import('./certStream.js'),
+      import('./wsRoutes.js'),
+    ]);
+    guardUpgrades(server, (req) => refuseForeign(req, cors));
     const aisKey = env.AISSTREAM_API_KEY;
     attached.push(attachAisWebsocket(server, { apiKey: aisKey }));
     if (!aisKey) warn('AISSTREAM_API_KEY unset; /ws/ais carries no ships until set');
@@ -91,7 +99,7 @@ export async function startProxy(opts = {}) {
 
   const feeds = validateFeeds(feedRegistry);
   const tokenManagers = buildTokenManagers(feeds, env, warn);
-  const governor = createGovernor(feeds);
+  const governor = createGovernor([...feeds, GOOGLE_TILES_FEED]);
   const serveStatic = config.staticDir ? createStaticHandler(config.staticDir) : null;
 
   let sockets = [];
@@ -112,7 +120,8 @@ export async function startProxy(opts = {}) {
     streams,
   });
   const server = await createServer(handler, config);
-  if (opts.websockets !== false) sockets = await attachWebsockets(server, env, warn);
+  if (opts.websockets !== false)
+    sockets = await attachWebsockets(server, env, warn, config.cors);
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);

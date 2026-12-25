@@ -9,6 +9,22 @@
 
 /** @type {WeakMap<import('node:http').Server, Map<string, import('ws').WebSocketServer>>} */
 const routers = new WeakMap();
+/** @type {WeakMap<import('node:http').Server, (req: object) => string|null>} */
+const guards = new WeakMap();
+
+/** What every endpoint's WebSocketServer is made with: clients only send a few words. */
+export const WS_OPTIONS = Object.freeze({
+  noServer: true,
+  perMessageDeflate: true,
+  maxPayload: 4096,
+});
+/** Open sockets an endpoint keeps at most. */
+const MAX_CLIENTS = 32;
+
+/** Who may open a websocket on this server: `refuse(req)` says why not, or null. */
+export function guardUpgrades(server, refuse) {
+  guards.set(server, refuse);
+}
 
 function rejectUpgrade(socket, status, reason) {
   try {
@@ -44,10 +60,21 @@ export function routeUpgrade(server, path, wss) {
         rejectUpgrade(socket, 404, 'Not Found');
         return;
       }
+      if (guards.get(server)?.(req)) {
+        rejectUpgrade(socket, 403, 'Forbidden');
+        return;
+      }
+      if (target.clients?.size >= MAX_CLIENTS) {
+        rejectUpgrade(socket, 503, 'Too Many Clients');
+        return;
+      }
       target.handleUpgrade(req, socket, head, (ws) => target.emit('connection', ws, req));
     });
   }
   routes.set(path, wss);
+  // A bad frame or a message over maxPayload is an 'error' on that socket; with
+  // no listener it would end the process.
+  wss.on('connection', (ws) => ws.on('error', () => {}));
   wss.on('close', () => {
     if (routes.get(path) === wss) routes.delete(path);
   });

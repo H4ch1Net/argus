@@ -20,7 +20,10 @@ export function loadConfig(env = process.env) {
     certPath: env.PROXY_TLS_CERT || null,
   };
 
-  const originsRaw = (env.PROXY_ALLOWED_ORIGINS || '*').trim();
+  // Whose pages may use the proxy (lib/guard.js). Unset: its own, this
+  // machine's and the home network's. A comma separated list adds others; '*'
+  // opens it to every website.
+  const originsRaw = (env.PROXY_ALLOWED_ORIGINS || '').trim();
   const cors =
     originsRaw === '*'
       ? { allowAnyOrigin: true, origins: [] }

@@ -19,6 +19,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URL
+import java.security.SecureRandom
 
 /** JNI entry into nodejs-mobile (src/main/cpp/native-lib.cpp). */
 object NodeBridge {
@@ -211,6 +212,18 @@ object NodeRuntime {
         data class Failed(val reason: String) : State
     }
 
+    /**
+     * The secret the proxy asks for before it changes or exports keys
+     * (proxy/lib/setup.js), new at every start: any app on the phone can reach
+     * the loopback port, only Argus's own page gets this (MainActivity's
+     * ArgusAndroid.setupToken).
+     */
+    val setupToken: String by lazy {
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        bytes.joinToString("") { "%02x".format(it) }
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val listeners = LinkedHashSet<(State) -> Unit>()
 
@@ -276,6 +289,7 @@ object NodeRuntime {
             setenv("PROXY_PORT", port.toString())
             setenv("PROXY_HOST", if (prefs.lan) "0.0.0.0" else "127.0.0.1")
             setenv("ARGUS_PLATFORM", "android-app")
+            setenv("ARGUS_SETUP_TOKEN", setupToken)
 
             publish(State.Starting("PROXY_START"))
             Thread({ awaitHealth(app, paths) }, "argus-health").start()
