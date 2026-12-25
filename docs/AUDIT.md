@@ -1153,3 +1153,41 @@ Only the owner's car can confirm: the frame rate on the Adreno and through Andro
 2. Security: the proxy, the app's bridges, dependencies.
 3. Phone and desktop: frame pacing, startup, interface.
 4. Android app, feeds, documentation.
+
+### Security: findings and fixes
+
+An independent audit of the proxy (bypasses tried with curl against a local copy), the Android bridges and the dependencies.
+
+| Severity                        | Finding                                                                                                                                                                                                                        | Fix                                                                                                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Critical, with a Google key set | `/tiles/google.evil.example/x` sent the key to that host, and its answer ran as a page on the app's origin                                                                                                                     | Host, path and query pinned and checked on the built URL, no redirects, answers sandboxed, 30 root tilesets a day (`proxy/lib/tiles.js`)              |
+| High, Android                   | Any app on the phone could reach the loopback port and export or replace every key                                                                                                                                             | Key changes and exports need a secret made at each start, which only Argus's own page is given (`NodeRuntime.setupToken`, `ARGUS_SETUP_TOKEN`)        |
+| High, desktop                   | One oversized or broken websocket message ended the proxy                                                                                                                                                                      | Error handlers, 4 KB messages, 32 clients an endpoint                                                                                                 |
+| Medium                          | Any website open in the same browser could read the feeds, spend the Shodan and TomTom budgets and listen to the streams                                                                                                       | Only Argus's own pages, this machine and the home network (`proxy/lib/guard.js`); `PROXY_ALLOWED_ORIGINS` adds others, `*` restores the old behaviour |
+| Low                             | A nonsense AIS box broke the subscription for everyone; upstream bodies had no limit; redirects could reach the LAN by a public name; the offline shell could be replaced by any file opened; key names were listed to the LAN | Checked, capped, looked up, limited to the app, local only                                                                                            |
+| Dependencies                    | 7 advisories (2 critical: vite, node-forge)                                                                                                                                                                                    | Updated; `npm audit` is clean for the app and the proxy                                                                                               |
+
+The app's page now has a content security policy. Held as they were: path traversal, encoded slashes and dots, query smuggling, header injection, the key file's encryption, feed text on the page. Accepted: any app can start Argus's restart shortcut (Android gives a launcher shortcut no way to prove where it comes from).
+
+### Phone and desktop
+
+|                                          | Before                                                        | After                                                          |
+| ---------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------- |
+| Following your position while driving    | 30 frames a second                                            | 60, stepping down to an even 30 where the phone cannot hold it |
+| Aircraft on a map at rest (asked for 20) | uneven, 33 to 67 ms                                           | even, 50 ms                                                    |
+| A frame that throws                      | the globe stops for good behind an error panel                | reported, the next frame draws                                 |
+| Files loaded at start                    | 155                                                           | 38; about a tenth faster to the map                            |
+| Buttons on the phone                     | zoom and GEO 34 x 36, presets 26, tabs 30, ALL OFF 20 px high | 44 x 42, 42, 42, 34                                            |
+| Street names                             | off, and upside down driving south                            | on near the ground, upright, on the terrain                    |
+| The poles with 3D terrain                | a white disc each                                             | closed                                                         |
+
+`core/scene/renderLoop.js` replaces Cesium's loop in every shell; `core/scene/streetNames.js` is shared with the car.
+
+### Feeds
+
+99 of 124 feeds are configured without keys; 82 answered and parsed. Fixed: Austin's cameras (the old download is gone; 826 cameras again), Singapore's stills (sent without an image type), CelesTrak (a second try). Changed by their owners: Ontario 511 wants a free key (`ON511_KEY`); adsb.lol refuses automated requests for the 24 h traces and Waze refuses Argus, and neither is worked around. Not decided here (the container's network): Photon, Tallinn, Tarktee, Columbus bikes.
+
+### Open
+
+- Everything marked "only the owner's car can confirm" above.
+- Turn instructions are shown, not spoken.

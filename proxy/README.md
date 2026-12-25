@@ -61,17 +61,17 @@ shell runs one on 127.0.0.1 with an ephemeral port).
 
 ## Environment
 
-| Var                                | Default        | Purpose                                       |
-| ---------------------------------- | -------------- | --------------------------------------------- |
-| `PROXY_PORT`                       | `8787`         | listen port (`0` = ephemeral)                 |
-| `PROXY_HOST`                       | all interfaces | bind address; `127.0.0.1` keeps it local-only |
-| `PROXY_HTTPS`                      | `false`        | enable TLS (or pass `--https`)                |
-| `PROXY_TLS_KEY` / `PROXY_TLS_CERT` | (generated)    | real cert paths, e.g. from mkcert             |
-| `PROXY_STATIC_DIR`                 | none           | serve a built web app from this directory     |
-| `PROXY_ALLOWED_ORIGINS`            | `*`            | comma list to pin CORS origins                |
-| `PROXY_UPSTREAM_TIMEOUT_MS`        | `15000`        | upstream fetch timeout                        |
-| `CT_STREAM_URL`                    | CertStream     | CertStream-compatible websocket for `/ws/ct`  |
-| `ARGUS_ENV_FILE`                   | none           | an extra `.env` file to load first            |
+| Var                                | Default        | Purpose                                                                 |
+| ---------------------------------- | -------------- | ----------------------------------------------------------------------- |
+| `PROXY_PORT`                       | `8787`         | listen port (`0` = ephemeral)                                           |
+| `PROXY_HOST`                       | all interfaces | bind address; `127.0.0.1` keeps it local-only                           |
+| `PROXY_HTTPS`                      | `false`        | enable TLS (or pass `--https`)                                          |
+| `PROXY_TLS_KEY` / `PROXY_TLS_CERT` | (generated)    | real cert paths, e.g. from mkcert                                       |
+| `PROXY_STATIC_DIR`                 | none           | serve a built web app from this directory                               |
+| `PROXY_ALLOWED_ORIGINS`            | home network   | other pages that may use the proxy, comma separated; `*`: every website |
+| `PROXY_UPSTREAM_TIMEOUT_MS`        | `15000`        | upstream fetch timeout                                                  |
+| `CT_STREAM_URL`                    | CertStream     | CertStream-compatible websocket for `/ws/ct`                            |
+| `ARGUS_ENV_FILE`                   | none           | an extra `.env` file to load first                                      |
 
 Feed secrets (`OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET`, `FIRMS_MAP_KEY`,
 `AISSTREAM_API_KEY`, `SHODAN_API_KEY`, `GOOGLE_MAPS_API_KEY`) are read from the
