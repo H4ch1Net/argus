@@ -33,7 +33,7 @@ const CUT_M = 150_000; // further away than this: cut to the vehicle, no flight
 /**
  * @param {import('cesium').Viewer} viewer
  * @param {{ motion: ReturnType<import('./motion.js').createMotion>,
- *   anchor: (headingUp: boolean) => { x: number, y: number },
+ *   anchor: () => { x: number, y: number },
  *   turnZoom?: () => number }} opts
  *   anchor: where on the screen the vehicle sits (CSS px); turnZoom: a factor
  *   on the range while a route is driven.
@@ -114,20 +114,20 @@ export function createFollowView(viewer, { motion, anchor, turnZoom = () => 1 })
       pose.heading = wrap360(f.heading + angleDelta(f.heading, pose.heading) * e);
       pose.pitch = lerp(f.pitch, pose.pitch, e);
       pose.range = Math.exp(lerp(Math.log(f.range), Math.log(pose.range), e));
-      const at = aim(car, pose, m) ?? car;
+      const at = aim(car, pose) ?? car;
       pose.lat = lerp(f.lat, at.lat, e);
       pose.lon = wrap360(f.lon + angleDelta(f.lon, at.lon) * e + 180) - 180;
       if (k >= 1) from = null;
     } else {
-      const at = aim(car, pose, m) ?? car;
+      const at = aim(car, pose) ?? car;
       pose.lat = at.lat;
       pose.lon = at.lon;
     }
     return pose;
   }
 
-  function aim(car, pose, m) {
-    const a = anchor(m.headingUp);
+  function aim(car, pose) {
+    const a = anchor();
     return aimFor(car, {
       heading: pose.heading,
       pitch: pose.pitch,

@@ -222,9 +222,8 @@ reads `--`. The average needs your tank size: long-press the Argus icon,
 ### In the car
 
 - **The view:** follows you with your position (the white chevron) in the
-  middle, left to right, of the part of the screen Android Auto leaves free,
-  beside the turn card while navigating, and a little below its middle in the
-  heading-up views, so more of the road ahead shows. It moves evenly between
+  centre of the part of the screen Android Auto leaves free, beside the turn
+  card while navigating, in every view. It moves evenly between
   GPS positions and does not jump when the buttons show or hide. The
   camera button (top right) steps through **AUTO** (tilted, heading up),
   **2D** (flat, turning with the car, heading up) and **NORTH** (flat, north

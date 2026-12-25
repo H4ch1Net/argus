@@ -102,8 +102,6 @@ const CAR_ANIMATION_FPS = 8;
 const FIX_STALE_MS = 5000;
 const GEO_FALLBACK_MS = 6000; // no fix pushed by the app: use the WebView's own
 const SYNTHETIC_POINTER = 4242;
-// Heading up, the vehicle sits this share of the free height below its middle.
-const AHEAD_SHIFT = 0.14;
 const MPH_PER_MPS = 2.236936;
 const KMH_PER_MPS = 3.6;
 
@@ -296,7 +294,7 @@ export async function mountShell(root, bootOpts = {}) {
   const motion = createMotion();
   const follow = createFollowView(viewer, {
     motion,
-    anchor: (headingUp) => vehicleAt(headingUp),
+    anchor: () => middle(),
     turnZoom: () =>
       drive && navState?.status === 'navigating'
         ? navZoom(navState.progress?.distanceToStepM, fix?.speed)
@@ -327,17 +325,12 @@ export async function mountShell(root, bootOpts = {}) {
     win.y = y;
     return cam.pickEllipsoid(win, scene.globe.ellipsoid, result);
   };
+  // The middle of the part Android Auto leaves free: where the vehicle sits in
+  // every view (the owner: centring means the icon is in the centre).
   const middle = () => ({
     x: insets.left + (scene.canvas.clientWidth - insets.left - insets.right) / 2,
     y: insets.top + (scene.canvas.clientHeight - insets.top - insets.bottom) / 2,
   });
-  // The vehicle on screen: in the middle of the free part from left to right;
-  // heading up, a little below its middle, so more of the road ahead shows.
-  const vehicleAt = (headingUp) => {
-    const c = middle();
-    const free = scene.canvas.clientHeight - insets.top - insets.bottom;
-    return headingUp ? { x: c.x, y: c.y + free * AHEAD_SHIFT } : c;
-  };
   const a = new Cesium.Cartesian3();
   const b = new Cesium.Cartesian3();
   const moved = new Cesium.Cartesian3();
