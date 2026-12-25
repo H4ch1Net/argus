@@ -16,6 +16,7 @@ import androidx.car.app.model.DistanceSpan
 import androidx.car.app.model.DurationSpan
 import androidx.car.app.model.ForegroundCarColorSpan
 import androidx.car.app.model.ItemList
+import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.SearchTemplate
@@ -60,7 +61,8 @@ private fun problemText(error: String?, avoidHighways: Boolean): Int = when (err
  * through the same search channel), then the recent destinations; typing
  * (or voice, when the car allows no keyboard) searches after a short pause,
  * near the vehicle, through the car page's navigator. Each row: the place,
- * its distance, and where it is. A tap previews routes. Opened by Gemini or
+ * its distance, and where it is. A tap previews routes. NEARBY, first in the
+ * list, has gas, charging, parking and food without typing. Opened by Gemini or
  * Google Assistant ("find coffee nearby", or a far "navigate to"), it starts
  * with what was asked and the places found, the list in view.
  */
@@ -69,6 +71,7 @@ class SearchScreen(
     private val nav: CarNav,
     initialQuery: String = "",
     initialResults: List<CarPlace> = emptyList(),
+    voiceAnswer: Boolean = false,
 ) : Screen(carContext) {
     private val main = Handler(Looper.getMainLooper())
     private var query = ""
@@ -87,6 +90,7 @@ class SearchScreen(
 
     // Asked by voice: the list first, not the keyboard.
     private val fromVoice = initialQuery.isNotBlank()
+    private var searchAtStart = fromVoice && initialResults.isEmpty() && !voiceAnswer
 
     init {
         if (fromVoice) {
@@ -99,6 +103,11 @@ class SearchScreen(
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 savedRetried = false
+                // Opened with something to look for (NEARBY): look at once.
+                if (searchAtStart) {
+                    searchAtStart = false
+                    search()
+                }
                 loadSaved()
             }
 
@@ -183,14 +192,27 @@ class SearchScreen(
         val b = SearchTemplate.Builder(callback)
             .setHeaderAction(Action.BACK)
             .setSearchHint(carContext.getString(R.string.car_search_hint))
-            // With recent places to tap, the keyboard waits for a tap on the bar.
-            .setShowKeyboardByDefault(!fromVoice && (typed || places.isEmpty()))
+            // There is always something to tap (NEARBY, HOME, the recent
+            // places): the keyboard waits for a tap on the bar.
+            .setShowKeyboardByDefault(!fromVoice && typed)
         if (query.isNotEmpty()) b.setInitialSearchText(query)
         // The first answer pending: the host's spinner (a list may not be set).
         if (typed && searching && results.isEmpty()) return b.setLoading(true).build()
         val limit = carContext.listLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST, FALLBACK_ROWS, MAX_ROWS)
         val list = ItemList.Builder()
-        for (p in places.take(limit)) {
+        // Before typing: the kinds of place a driver looks for, one press away.
+        if (!typed) {
+            list.addItem(
+                Row.Builder()
+                    .setTitle(carContext.getString(R.string.car_nearby))
+                    .addText(carContext.getString(R.string.car_nearby_text))
+                    .setImage(carContext.icon(R.drawable.ic_layer_places), Row.IMAGE_TYPE_ICON)
+                    .setBrowsable(true)
+                    .setOnClickListener { screenManager.push(NearbyScreen(carContext, nav)) }
+                    .build(),
+            )
+        }
+        for (p in places.take(if (typed) limit else limit - 1)) {
             // A place of the user's own (HOME, WORK, SAVED) or a search result:
             // the place mark; a recent destination: the recent mark.
             val own = typed || p.kind in OWN_KINDS
@@ -202,9 +224,8 @@ class SearchScreen(
             detailLine(p.distance, p.detail.uppercase(Locale.ROOT))?.let { row.addText(it) }
             list.addItem(row.build())
         }
-        if (places.isEmpty()) {
+        if (typed && places.isEmpty()) {
             val msg = when {
-                !typed -> R.string.car_no_recents
                 searching -> R.string.car_searching
                 error == CarNav.OFFLINE || error == "NAVIGATION OFFLINE" || error == "STARTING" -> R.string.car_nav_offline
                 else -> R.string.car_no_results
@@ -217,11 +238,49 @@ class SearchScreen(
     private companion object {
         const val MIN_CHARS = 2
         const val MAX_QUERY = 200
-        const val TYPING_PAUSE_MS = 450L
+        const val TYPING_PAUSE_MS = 300L
         const val FALLBACK_ROWS = 6
         const val MAX_ROWS = 8
         const val SAVED_RETRY_MS = 2_500L
         val OWN_KINDS = setOf("home", "work", "saved")
+    }
+}
+
+/**
+ * NEARBY: what a driver stops for, each one press from a list of the nearest
+ * (core/search/nearby.js finds the kind from these words).
+ */
+class NearbyScreen(carContext: CarContext, private val nav: CarNav) : Screen(carContext) {
+    @Suppress("DEPRECATION")
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        for ((title, query) in KINDS) {
+            list.addItem(
+                Row.Builder()
+                    .setTitle(carContext.getString(title))
+                    .setImage(carContext.icon(R.drawable.ic_car_place), Row.IMAGE_TYPE_ICON)
+                    .setBrowsable(true)
+                    .setOnClickListener { screenManager.push(SearchScreen(carContext, nav, query)) }
+                    .build(),
+            )
+        }
+        return ListTemplate.Builder()
+            .setTitle(carContext.getString(R.string.car_nearby))
+            .setHeaderAction(Action.BACK)
+            .setSingleList(list.build())
+            .build()
+    }
+
+    private companion object {
+        // Six: every host shows that many.
+        val KINDS = listOf(
+            R.string.car_nearby_gas to "gas station",
+            R.string.car_nearby_charging to "ev charging",
+            R.string.car_nearby_parking to "parking",
+            R.string.car_nearby_food to "restaurant",
+            R.string.car_nearby_coffee to "coffee",
+            R.string.car_nearby_groceries to "supermarket",
+        )
     }
 }
 
@@ -265,7 +324,14 @@ class RoutePreviewScreen(
     private fun plan() {
         planning = true
         error = null
-        nav.preview(place, prefs.carAvoidHighways) { r ->
+        val filledIn = { again: List<CarRoute> ->
+            // The same routes, now with their traffic lights: the choice stays.
+            if (again.map { it.id } == routes.map { it.id }) {
+                routes = again
+                invalidate()
+            }
+        }
+        nav.preview(place, prefs.carAvoidHighways, filledIn) { r ->
             planning = false
             routes = r.routes
             error = if (r.routes.isEmpty()) (r.error ?: CarNav.TIMEOUT) else null

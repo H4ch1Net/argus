@@ -44,9 +44,11 @@ enum class FixSource(val label: String) {
  * listens to every source at once, best first: the car's own GPS through
  * Android Auto (its data reaches the app over the car connection, whatever
  * the phone thinks of the app), Android's fused location, the phone's GPS,
- * and the network. A fix is used only while no better source has spoken in
- * the last PREFER_MS, so a dropout falls back at once and a recovery takes
- * over at once.
+ * and the network. One source at a time drives the arrow: two a few metres
+ * and half a second apart, taken in turns, would make it stagger. The best one
+ * that keeps the pace of a GPS is it (a car that hands over a fix every three
+ * seconds loses to the phone's own, once a second); when it goes quiet, the
+ * next takes over with its very next fix.
  *
  * It runs for the whole car session (CarMapRenderer), not only while the
  * map is in front: a moment behind another screen must not leave it off.
@@ -74,6 +76,8 @@ class CarLocationFeed(
     private var usedAt = 0L
     private var askedAt = 0L
     private val heardAt = LongArray(FixSource.values().size)
+    private val every = LongArray(FixSource.values().size) // ms between its fixes, smoothed; 0: not known yet
+    private var driving: FixSource? = null // the source in use
     private var sensors: CarSensors? = null
 
     /** One listener per platform provider, so each fix knows where it came from. */
@@ -120,6 +124,8 @@ class CarLocationFeed(
         CarGpsLog.count(CarGpsLog.Event.RESTART)
         unlisten()
         heardAt.fill(0L)
+        every.fill(0L)
+        driving = null
         listen(replay = false)
     }
 
@@ -214,25 +220,42 @@ class CarLocationFeed(
     private fun offer(fix: Location, source: FixSource) {
         if (!running) return
         val now = SystemClock.elapsedRealtime()
-        heardAt[source.ordinal] = now
-        CarGpsLog.heard(source)
-        // A better source heard from lately wins.
-        for (better in 0 until source.ordinal) {
-            if (heardAt[better] != 0L && now - heardAt[better] < PREFER_MS) {
-                CarGpsLog.tick(appContext)
-                return
-            }
+        val i = source.ordinal
+        if (heardAt[i] != 0L) {
+            val gap = (now - heardAt[i]).coerceAtMost(PREFER_MS * 2)
+            every[i] = if (every[i] == 0L) gap else (every[i] * 3 + gap) / 4
         }
+        heardAt[i] = now
+        CarGpsLog.heard(source)
+        if (!takesOver(source, now)) {
+            CarGpsLog.tick(appContext)
+            return
+        }
+        driving = source
         usedAt = now
         CarGpsLog.used(source)
         CarGpsLog.tick(appContext)
         onFix(fix, source)
     }
 
+    /** Whether a fix from `source`, just heard, is the one to use. */
+    private fun takesOver(source: FixSource, now: Long): Boolean {
+        val current = driving ?: return true
+        if (source == current) return true
+        if (now - heardAt[current.ordinal] >= PREFER_MS) return true
+        val steady = every[source.ordinal] in 1..STEADY_MS
+        // A better source, once it has shown it keeps the pace.
+        if (source.ordinal < current.ordinal) return steady
+        // A lesser one only for a source too slow to follow a car with, and
+        // never the coarse network fixes for a real one.
+        return steady && source != FixSource.NETWORK && every[current.ordinal] > STEADY_MS
+    }
+
     private companion object {
         const val TAG = "ArgusCar"
         const val INTERVAL_MS = 1000L
         const val PREFER_MS = 3000L
+        const val STEADY_MS = 1600L
     }
 }
 
@@ -258,6 +281,7 @@ object CarGpsLog {
     private const val FILE = "car_gps"
     private const val KEY = "last"
     private const val SAVE_MS = 15_000L
+    private const val MAX_STRETCHES = 240
     private val heard = IntArray(FixSource.values().size)
     private val used = IntArray(FixSource.values().size)
     private val events = IntArray(Event.values().size)
@@ -265,6 +289,7 @@ object CarGpsLog {
     private var lastFix = 0L
     private var foreground = "--"
     private val notes = mutableListOf<String>()
+    private val drawn = mutableListOf<JSONObject>() // the map's own figures, a stretch each
     private var savedAt = 0L
 
     fun begin(context: Context) {
@@ -272,6 +297,7 @@ object CarGpsLog {
         used.fill(0)
         events.fill(0)
         notes.clear()
+        drawn.clear()
         began = System.currentTimeMillis()
         lastFix = 0L
         save(context)
@@ -299,6 +325,29 @@ object CarGpsLog {
         if (notes.size < 4 && text !in notes) notes += text.take(80)
     }
 
+    /** A stretch of driving as the map drew it (shell-car/perf.js report). */
+    fun perf(json: String) {
+        val o = try {
+            JSONObject(json)
+        } catch (_: Exception) {
+            return
+        }
+        if (drawn.size >= MAX_STRETCHES) drawn.removeAt(0)
+        drawn += o
+    }
+
+    /** The drive's map figures in a line: frames drawn of those asked for, the display's rate, stalls, touch. */
+    private fun mapLine(): String {
+        if (drawn.isEmpty()) return ""
+        val mean = { key: String ->
+            val v = drawn.map { it.optDouble(key, Double.NaN) }.filter { it.isFinite() }
+            if (v.isEmpty()) "--" else v.average().toInt().toString()
+        }
+        val late = drawn.sumOf { it.optInt("late") }
+        val worst = drawn.maxOf { it.optInt("worstMs") }
+        return "FPS ${mean("fps")} OF ${mean("asked")} · DISPLAY ${mean("display")} · LATE $late · WORST $worst MS · TOUCH ${mean("touchMs")} MS"
+    }
+
     fun tick(context: Context) {
         if (SystemClock.elapsedRealtime() - savedAt >= SAVE_MS) save(context)
     }
@@ -311,6 +360,7 @@ object CarGpsLog {
             .put("lastFix", lastFix)
             .put("foreground", foreground)
             .put("notes", notes.joinToString(" | "))
+            .put("map", mapLine())
         for (s in FixSource.values()) {
             o.put("heard_${s.name}", heard[s.ordinal]).put("used_${s.name}", used[s.ordinal])
         }
@@ -340,6 +390,7 @@ object CarGpsLog {
                 append("\nFEED ").append(Event.values().joinToString(" · ") { "${it.label} ${o.optInt("event_${it.name}")}" })
             }
             append("\nLAST FIX ").append(if (last > 0) time.format(Date(last)) else "NONE")
+            o.optString("map").takeIf { it.isNotEmpty() }?.let { append("\nMAP ").append(it) }
             o.optString("notes").takeIf { it.isNotEmpty() }?.let { append("\n").append(it) }
         }
     }

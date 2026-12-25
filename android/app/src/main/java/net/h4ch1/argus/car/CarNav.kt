@@ -384,6 +384,10 @@ class CarNav(
     private val listeners = LinkedHashSet<() -> Unit>()
     private val searches = HashMap<String, (SearchResult) -> Unit>()
     private var routeRequest: Pair<String, (RoutesResult) -> Unit>? = null
+
+    // The preview on screen: its routes come once more when their traffic
+    // lights have been counted.
+    private var routeUpdates: Pair<String, (List<CarRoute>) -> Unit>? = null
     private var seq = 0
     private val endAfterArrival = Runnable { if (info?.status == "arrived") stop() }
 
@@ -409,6 +413,7 @@ class CarNav(
         main.removeCallbacksAndMessages(null)
         searches.clear()
         routeRequest = null
+        routeUpdates = null
         listeners.clear()
     }
 
@@ -474,11 +479,21 @@ class CarNav(
 
     // ------------------------------------------------------------ preview
 
-    /** Plan up to three routes to a place; the page draws them on the map. */
-    fun preview(place: CarPlace, avoidHighways: Boolean, done: (RoutesResult) -> Unit) {
+    /**
+     * Plan up to three routes to a place; the page draws them on the map.
+     * `update` gets the same routes again when their traffic lights have been
+     * counted, which can take a few seconds longer than the routes.
+     */
+    fun preview(
+        place: CarPlace,
+        avoidHighways: Boolean,
+        update: ((List<CarRoute>) -> Unit)? = null,
+        done: (RoutesResult) -> Unit,
+    ) {
         seq += 1
         val id = "r$seq"
         routeRequest = id to done
+        routeUpdates = update?.let { id to it }
         val opts = JSONObject().put("reqId", id).put("avoidHighways", avoidHighways)
         if (!renderer.preview(place.toJson().toString(), opts.toString())) {
             routeRequest = null
@@ -497,12 +512,17 @@ class CarNav(
     override fun onRoutes(json: String) {
         try {
             val o = JSONObject(json)
-            val pending = routeRequest ?: return
-            // An answer to an older request (the driver toggled, or went back).
-            if (o.str("reqId", 40) != pending.first) return
-            routeRequest = null
+            val reqId = o.str("reqId", 40)
             val arr = o.optJSONArray("routes") ?: JSONArray()
             val routes = (0 until minOf(arr.length(), MAX_ROUTES)).mapNotNull { CarRoute.parse(arr.optJSONObject(it)) }
+            routeUpdates?.takeIf { it.first == reqId && routeRequest == null }?.let {
+                if (routes.isNotEmpty()) it.second(routes)
+                return
+            }
+            val pending = routeRequest ?: return
+            // An answer to an older request (the driver toggled, or went back).
+            if (reqId != pending.first) return
+            routeRequest = null
             pending.second(RoutesResult(routes, o.str("error", 80).ifEmpty { null }))
         } catch (e: JSONException) {
             Log.w(TAG, "bad routes from the page", e)
@@ -514,6 +534,7 @@ class CarNav(
     /** Back out of the route preview without driving: the page clears the routes. */
     fun cancelPreview() {
         routeRequest = null
+        routeUpdates = null
         if (!navigating) renderer.stopNav()
     }
 
@@ -521,6 +542,7 @@ class CarNav(
 
     fun start(place: CarPlace, routeId: String) {
         main.removeCallbacks(endAfterArrival)
+        routeUpdates = null
         // NAVIGATE was just pressed: location in the foreground, if not yet.
         renderer.onDriverAction()
         destination = place
@@ -654,7 +676,7 @@ class CarNav(
                 val places = (0 until minOf(arr.length(), MAX_RESULTS)).mapNotNull { CarPlace.parse(arr.optJSONObject(it)) }
                 if (o.optBoolean("avoidHighways", false)) prefs.carAvoidHighways = true
                 screens.popToRoot()
-                screens.push(SearchScreen(carContext, this, o.str("query", 200), places))
+                screens.push(SearchScreen(carContext, this, o.str("query", 200), places, voiceAnswer = true))
             }
             "action" -> {
                 if (o.optBoolean("stop", false)) stop()
@@ -671,20 +693,21 @@ class CarNav(
         }
     }
 
-    // The highway choice changed mid-drive: plan again to the same place and
-    // follow the best route; the current one stays if no route comes.
+    // The highway choice changed mid-drive: the page plans again to the same
+    // place and follows the best route; the current one stays if none comes.
     private fun replan() {
         val dest = destination ?: return
         if (!navigating) return
-        preview(dest, prefs.carAvoidHighways) { r ->
-            if (!navigating || destination !== dest) return@preview
-            val first = r.routes.firstOrNull()
-            if (first != null) {
-                renderer.navigate(first.id)
-            } else {
-                toast(carContext.getString(if (prefs.carAvoidHighways) R.string.car_no_route_hwy else R.string.car_no_route))
+        seq += 1
+        val id = "r$seq"
+        val avoid = prefs.carAvoidHighways
+        routeUpdates = null
+        routeRequest = id to { r: RoutesResult ->
+            if (navigating && destination === dest && r.routes.isEmpty()) {
+                toast(carContext.getString(if (avoid) R.string.car_no_route_hwy else R.string.car_no_route))
             }
         }
+        if (!renderer.replan(JSONObject().put("reqId", id).put("avoidHighways", avoid).toString())) routeRequest = null
     }
 
     private fun toast(text: String) {

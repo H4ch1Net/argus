@@ -45,6 +45,11 @@ export async function createViewer(container, { profile, onContextChange } = {})
     selectionIndicator: false,
     infoBox: false,
 
+    // Order-independent translucency costs three full-screen passes on every
+    // frame, whatever is on screen. Nothing here needs it: glyphs, lines and
+    // rasters read the same drawn back to front. Kept on big desktops only.
+    orderIndependentTranslucency: profile.tier === 'full',
+
     // Cesium's own default; we keep failIfMajorPerformanceCaveat true so a
     // software-rendering machine fails loudly rather than running at 2fps.
     // The boot layer has already detected that case and can explain it.

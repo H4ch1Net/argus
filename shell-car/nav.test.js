@@ -364,10 +364,12 @@ test('a route is indexed, located and walked along', () => {
   assert.equal(locateOnRoute(indexRoute([[0, 0]]), 0, 0), null);
 });
 
-test('navigating zooms in, more so on the approach to a turn', () => {
-  assert.equal(navZoom(1200, 15), 0.55);
-  assert.equal(navZoom(200, 15), 0.38);
-  // At motorway speed the view stays wide for the exit.
-  assert.equal(navZoom(200, 30), 0.55);
-  assert.equal(navZoom(NaN, 0), 0.55);
+test('navigating zooms in on the approach to a turn, earlier at speed', () => {
+  assert.equal(navZoom(1200, 15), 1);
+  assert.equal(navZoom(170, 15), 0.6);
+  assert.equal(navZoom(170, 5), 1);
+  assert.equal(navZoom(100, 5), 0.6);
+  // At motorway speed the view stays wider for the exit.
+  assert.equal(navZoom(300, 30), 0.7);
+  assert.equal(navZoom(NaN, 0), 1);
 });

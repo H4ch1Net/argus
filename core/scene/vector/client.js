@@ -57,7 +57,7 @@ export function createVectorBasemap({ proxyClient, workers = true }) {
           if (!p) return;
           pending.delete(e.data.id);
           if (e.data.error) p.reject(new Error(e.data.error));
-          else p.resolve(e.data.bitmap ?? null);
+          else p.resolve(e.data.streets ?? e.data.bitmap ?? null);
         };
         worker.onerror = (e) => {
           // A worker that cannot start (old WebView, blocked module workers):
@@ -106,9 +106,21 @@ export function createVectorBasemap({ proxyClient, workers = true }) {
     });
   }
 
+  /** The named road pieces of a zoom-14 tile (./streets.js), for names drawn on screen. */
+  async function streets(x, y) {
+    await ready;
+    if (engine) return engine.streets(x, y);
+    return new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      worker.postMessage({ type: 'streets', id, x, y });
+    });
+  }
+
   return {
     ready,
     render,
+    streets,
     get usesWorker() {
       return Boolean(worker);
     },

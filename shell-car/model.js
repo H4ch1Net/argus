@@ -56,44 +56,33 @@ export function destination(lat, lon, bearing, distance) {
   return { lat: deg(p2), lon: wrap360(deg(l2) + 180) - 180 };
 }
 
-// The follow view: tilted 45 degrees, 1.8 km up at a standstill rising to
-// 6.5 km at motorway speed (the automatic zoom), the vehicle in the middle of
-// the free part of the screen. Close enough that streets and the cameras on
-// them read at a glance; the driver's zoom (the car's +/- buttons) scales it
-// until RECENTER.
+// The follow view: how far the camera is from the vehicle, by speed. In town
+// about a kilometre of streets across, close enough to read names and tell the
+// next crossing; at motorway speed three to four, a minute of road ahead. The
+// driver's zoom (the car's +/- buttons) scales it until RECENTER.
 export const FOLLOW_PITCH_DEG = -45;
-const ALT_MIN_M = 1800;
-const ALT_MAX_M = 6500;
+const RANGE_MIN_M = 620;
+const RANGE_MAX_M = 3200;
 const SPEED_SLOW = 2; // ~7 km/h: below this the view stays at its closest
 const SPEED_FAST = 33; // ~120 km/h: at and above this, the widest view
+const RANGE_CURVE = 1.6; // town speeds stay close; it opens up on the highway
+// However far the driver zooms: from a street corner to a county.
+const RANGE_FLOOR_M = 180;
+const RANGE_CEIL_M = 40_000;
 
-/** Eye height of the follow view for a speed. */
-export function followAltitude(speed) {
+/** Camera distance of the follow view for a speed, times the driver's zoom. */
+export function followRange(speed, scale = 1) {
   const s = Number.isFinite(speed) ? speed : 0;
-  const k = clamp((s - SPEED_SLOW) / (SPEED_FAST - SPEED_SLOW), 0, 1);
-  return ALT_MIN_M + (ALT_MAX_M - ALT_MIN_M) * k;
+  const k = clamp((s - SPEED_SLOW) / (SPEED_FAST - SPEED_SLOW), 0, 1) ** RANGE_CURVE;
+  return clamp(
+    (RANGE_MIN_M + (RANGE_MAX_M - RANGE_MIN_M) * k) * scale,
+    RANGE_FLOOR_M,
+    RANGE_CEIL_M,
+  );
 }
 
-/**
- * The follow camera for a vehicle: its heading (north in the north-up view),
- * pitch and the range that puts the eye at followAltitude() above it. `scale`
- * is the driver's zoom. The camera is aimed so the vehicle itself shows in
- * the middle of the free screen (aimFor); nothing looks ahead of it.
- */
-export function followPose(
-  { lat, lon, heading = 0, speed = 0 },
-  { scale = 1, mode = 'auto' } = {},
-) {
-  const view = VIEW_MODES[viewModeOf(mode)];
-  const alt = followAltitude(speed) * clamp(scale, 0.05, 20);
-  return {
-    lat,
-    lon,
-    heading: view.headingUp ? wrap360(heading ?? 0) : 0,
-    pitch: view.pitch,
-    range: alt / Math.sin(rad(-view.pitch)),
-  };
-}
+/** One step of an exponential ease: `v` toward `to`, 63 % of the way each `tau` s. */
+export const ease = (v, to, dt, tau) => v + (to - v) * (1 - Math.exp(-dt / tau));
 
 /**
  * Where to aim the camera (Cesium lookAt: heading, pitch, range from the aim
@@ -225,12 +214,44 @@ export function shouldResumeFollow({ following, speed, idleMs, busy = false }) {
 }
 
 /**
- * Milliseconds between follow-view updates: 20 a second on the move or in a
- * turn, 12 when creeping, where the view hardly changes.
+ * Frames a second the follow view needs: enough that no step between two
+ * frames shows. On a straight road the map slides 10 to 25 px a second, which
+ * 30 frames draw as smoothly as 60; a turn or a zoom moves the edges of the
+ * screen by hundreds, which wants 60. Creeping, 20 do.
  */
-export function followFrameMs(speed, turningDeg = 0) {
-  const fast = (Number.isFinite(speed) && speed > 6) || Math.abs(turningDeg) > 2;
-  return 1000 / (fast ? 20 : 12);
+export function frameFps({ pxPerS = 0, turnDegPerS = 0, zoomPerS = 0 }) {
+  if (Math.abs(turnDegPerS) > 1.5 || zoomPerS > 0.04 || pxPerS > 45) return 60;
+  return pxPerS > 4 || Math.abs(turnDegPerS) > 0.3 ? 30 : 20;
+}
+
+/**
+ * The frame rate the phone actually keeps up. An even 30 reads smoother than
+ * a 60 that keeps missing: when frames asked for at 60 come late for a while
+ * (the median of the last 90 over 24 ms), 60 is off the table for a minute,
+ * then tried again (twice as long after each failure, up to eight minutes).
+ */
+export function createPace({ now = () => performance.now() } = {}) {
+  const N = 90;
+  const seen = [];
+  let holdUntil = 0;
+  let hold = 60_000;
+  return {
+    limit: (fps) => (now() < holdUntil ? Math.min(30, fps) : fps),
+    sample(ms, fps) {
+      if (fps < 60 || now() < holdUntil || ms > 250) return;
+      seen.push(ms);
+      if (seen.length < N) return;
+      const median = [...seen].sort((a, b) => a - b)[N >> 1];
+      seen.length = 0;
+      if (median > 24) {
+        holdUntil = now() + hold;
+        hold = Math.min(480_000, hold * 2);
+      }
+    },
+    get held() {
+      return now() < holdUntil;
+    },
+  };
 }
 
 /**

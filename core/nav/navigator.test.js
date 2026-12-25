@@ -282,3 +282,56 @@ test('a planned destination becomes a recent one; saved places are searched', as
   assert.equal(nav.places, places);
   assert.equal(nav.recents, recents);
 });
+
+test('a reroute never waits for the traffic light count', async () => {
+  let t = 5_000_000;
+  let stuck = false;
+  const proxy = fakeProxy({
+    osrm: () => fixture('osrm-sf-car.json'),
+    overpass: () => (stuck ? new Promise(() => {}) : fixture('overpass-sf-signals.json')),
+  });
+  const nav = createNavigator({ proxyClient: proxy, hasFeed: () => false, now: () => t });
+  const [route] = await nav.plan(FROM, TO);
+  nav.start(route);
+  stuck = true;
+  const on = createDriveSim(route).fixAt(20, t);
+  const side = destination(on.lat, on.lon, (on.heading + 90) % 360, 80);
+  for (let i = 0; i < 3; i += 1)
+    nav.update({ ...side, speed: 10, accuracy: 5, t: (t += 1000) });
+  await flush();
+  await flush();
+  assert.equal(nav.state.status, 'navigating');
+  assert.notEqual(nav.state.route.id, route.id);
+});
+
+test('replan: a new route to the same place; the driven one stays if none is found', async () => {
+  let t = 5_000_000;
+  let refuse = false;
+  const proxy = fakeProxy({
+    osrm: () => {
+      if (refuse) throw Object.assign(new Error('no route'), { status: 400 });
+      return fixture('osrm-sf-car.json');
+    },
+    overpass: fixture('overpass-sf-signals.json'),
+  });
+  const nav = createNavigator({ proxyClient: proxy, hasFeed: () => false, now: () => t });
+  await assert.rejects(nav.replan({ avoidHighways: true }), /no route to change/);
+  const [route] = await nav.plan(FROM, TO);
+  nav.start(route);
+  const sim = createDriveSim(route);
+  nav.update({ ...sim.fixAt(20, t), t });
+
+  refuse = true;
+  await assert.rejects(nav.replan({ avoidHighways: true }));
+  assert.equal(nav.state.status, 'navigating');
+  assert.equal(nav.state.route.id, route.id);
+  nav.update({ ...sim.fixAt(25, (t += 5000)), t });
+  assert.ok(nav.state.progress.alongM > 0, 'still followed');
+
+  refuse = false;
+  const next = await nav.replan({ avoidHighways: false });
+  assert.notEqual(next.id, route.id);
+  assert.equal(nav.state.route, next);
+  assert.equal(nav.state.status, 'navigating');
+  assert.deepEqual(nav.state.destination, TO);
+});

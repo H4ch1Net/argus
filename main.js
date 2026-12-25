@@ -331,6 +331,24 @@ async function setupScene(app, splash) {
   const recentPlaces = createRecents(placesStorage);
   const placesSource = async () => placesStore.list().map(placeToNormalized);
 
+  // The navigator (core/nav/navigator.js), before the layers and the menus:
+  // WHERE TO in the car can be pressed the moment the map shows.
+  const [{ createNavigator }, navMock] = await Promise.all([
+    import('./core/nav/navigator.js'),
+    !proxyClient && dev ? import('./core/nav/mockProxy.js') : null,
+  ]);
+  app.nav = createNavigator({
+    proxyClient: proxyClient ?? navMock?.createNavMockProxy() ?? null,
+    hasFeed: (id) => Boolean(proxyClient && feedConfigured(health, id)),
+    places: placesStore,
+    recents: recentPlaces,
+    log: (e) => {
+      console.warn(`[argus] nav: ${e.title}${e.body ? `: ${e.body}` : ''}`);
+      app.logs?.add?.(e);
+    },
+  });
+  app.setNavigator?.(app.nav); // the car's
+
   // Keyed sources inside a layer (Windy, NPS, WSDOT, 511 states): offered only
   // when the proxy reports the feed configured (its key is set).
   const keyed = (id) => Boolean(health && feedConfigured(health, id));
@@ -1795,8 +1813,10 @@ async function setupScene(app, splash) {
   const imagery = createImageryController(app.viewer, { mono: true });
   const settings = app.settings;
   const savedImagery = settings?.get('imagery') ?? 'auto';
-  if (car) imagery.set('dark');
-  else if (savedImagery !== 'auto') imagery.set(savedImagery);
+  if (car) {
+    imagery.set('dark');
+    splash?.done(); // the map is there: the layers fill in on it
+  } else if (savedImagery !== 'auto') imagery.set(savedImagery);
   else if (capable) imagery.set('dark');
   const labels = createLabelsController(app.viewer, { imagery });
   vectorFailed = () => {
@@ -2552,28 +2572,14 @@ async function setupScene(app, splash) {
   // the desktop and the phone. With no proxy, a dev session plans on the
   // labelled demo routes. TOOLS > ROUTE is the same trip from the menu.
   const { alongRoute } = await import('./core/route/osrm.js');
-  const [{ createNavigator }, { createNavView }, { createFixSource }, navMock] =
-    await Promise.all([
-      import('./core/nav/navigator.js'),
-      import('./core/nav/view.js'),
-      import('./core/nav/fixSource.js'),
-      !proxyClient && dev ? import('./core/nav/mockProxy.js') : null,
-    ]);
-  app.nav = createNavigator({
-    proxyClient: proxyClient ?? navMock?.createNavMockProxy() ?? null,
-    hasFeed: (id) => Boolean(proxyClient && feedConfigured(health, id)),
-    places: placesStore,
-    recents: recentPlaces,
-    log: (e) => {
-      console.warn(`[argus] nav: ${e.title}${e.body ? `: ${e.body}` : ''}`);
-      app.logs?.add?.(e);
-    },
-  });
+  const [{ createNavView }, { createFixSource }] = await Promise.all([
+    import('./core/nav/view.js'),
+    import('./core/nav/fixSource.js'),
+  ]);
   let navUi = null;
   // The car draws its own route (shell-car/routeView.js: framed beside Android
   // Auto's lists, looking ahead along the road) and feeds the navigator its
-  // fixes: it takes the navigator, and no second route view.
-  if (app.shell === 'car') app.setNavigator?.(app.nav);
+  // fixes: no second route view there.
   app.navView =
     app.shell === 'car'
       ? null
