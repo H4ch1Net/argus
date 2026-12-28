@@ -5,16 +5,20 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
+import androidx.car.app.annotations.ExperimentalCarApi
 import androidx.car.app.constraints.ConstraintManager
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.CarColor
 import androidx.car.app.model.CarIcon
+import androidx.car.app.model.Header
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.car.app.model.Toggle
+import androidx.car.app.navigation.model.MapTemplate
+import androidx.car.app.navigation.model.MapWithContentTemplate
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.versioning.CarAppApiLevels
 import androidx.core.graphics.drawable.IconCompat
@@ -156,8 +160,8 @@ private fun viewIcon(mode: String): Int = when (mode) {
  * The map screen: the globe fills the car display (CarMapRenderer), with the
  * map controls in the map action strip (pan, RECENTER, zoom in, zoom out;
  * Android Auto only sends drags while PAN is there), and WHERE TO (END while
- * navigating), LAYERS and the camera (AUTO, 2D or NORTH) in the action strip,
- * each a ctOS glyph with a short title. Android Auto draws these buttons
+ * navigating), LAYERS, HIDE / SHOW (every layer at once) and the camera
+ * (AUTO, 2D or NORTH) in the action strip, each a ctOS glyph with a short title. Android Auto draws these buttons
  * itself (its font, its shapes); the app picks the icons and the words.
  * Navigating, Android Auto draws the routing card from CarNav, on the ctOS
  * panel colour: the next maneuver and the one after, and the remaining
@@ -170,6 +174,7 @@ class MapScreen(
 ) : Screen(carContext) {
     init {
         invalidateOn(nav)
+        invalidateOnLayers()
     }
 
     // Every press also asks again for location in the foreground
@@ -230,6 +235,15 @@ class MapScreen(
                 screenManager.push(LayersScreen(carContext, renderer))
             },
         )
+        // HIDE: one press clears the map of every layer, the next (SHOW)
+        // brings the same ones back.
+        val showing = (CarLayers.on ?: prefs.carLayers).any { key -> CarLayers.ALL.any { it.key == key } }
+        actions.addAction(
+            action(
+                if (showing) R.string.car_layers_hide else R.string.car_layers_show,
+                if (showing) R.drawable.ic_car_hide else R.drawable.ic_car_show,
+            ) { LayerSwitch(renderer, prefs).hideOrShow() },
+        )
         // The camera: AUTO (tilted, heading up, zoom by speed and the next
         // turn), 2D (flat, heading up) or NORTH (flat, north up); its title
         // and glyph are the mode it is in, a press moves to the next and
@@ -279,10 +293,10 @@ private fun Screen.invalidateOnLayers() {
 }
 
 /** How many rows the host shows in a list (at least six on every host). */
-private fun CarContext.listLimit(): Int {
+private fun CarContext.listLimit(type: Int = ConstraintManager.CONTENT_LIMIT_TYPE_LIST): Int {
     if (carAppApiLevel < CarAppApiLevels.LEVEL_2) return FALLBACK_LIST_LIMIT
     return try {
-        getCarService(ConstraintManager::class.java).getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+        getCarService(ConstraintManager::class.java).getContentLimit(type)
     } catch (e: RuntimeException) {
         Log.w("ArgusCar", "list limit unavailable", e)
         FALLBACK_LIST_LIMIT
@@ -292,24 +306,185 @@ private fun CarContext.listLimit(): Int {
 // Hosts before car API level 2 cannot say; six rows is the usual floor.
 private const val FALLBACK_LIST_LIMIT = 6
 
+/** Switching the car's layers: shown at once, done by the page, remembered when it is not up yet. */
+private class LayerSwitch(private val renderer: CarMapRenderer, private val prefs: Prefs) {
+    private val car = CarLayers.ALL.map { it.key }.toSet()
+
+    val on: Set<String> get() = CarLayers.on ?: prefs.carLayers
+
+    fun set(key: String, checked: Boolean) {
+        renderer.onDriverAction()
+        val now = if (checked) on + key else on - key
+        if (checked) prefs.countCarLayer(key)
+        // The page is not up yet: the next start takes it from here.
+        if (!renderer.toggleLayer(key, checked)) prefs.carLayers = now intersect car
+        CarLayers.setOn(now)
+    }
+
+    /** These car layers on, the rest off. */
+    fun only(keys: Set<String>) {
+        renderer.onDriverAction()
+        if (!renderer.applyLayers(keys)) prefs.carLayers = keys
+        CarLayers.setOn((on - car) + (keys intersect car))
+    }
+
+    /** HIDE takes every car layer off the map, SHOW brings the same ones back. */
+    fun hideOrShow() {
+        val showing = on intersect car
+        if (showing.isNotEmpty()) {
+            prefs.carHidden = showing
+            only(emptySet())
+        } else {
+            only(prefs.carHidden.ifEmpty { Prefs.CAR_DEFAULT_LAYERS })
+        }
+    }
+}
+
 /**
- * LAYERS: one row per group (TRAFFIC, CAMERAS, AIRCRAFT, WEATHER, PLACES),
- * each saying which of its layers are on, then DISPLAY (SPEED, ICON SIZE,
- * VEHICLE INFO); the presets DRIVE and SKY in the header. Six rows, so the
- * whole list fits on any host, and each group's own list fits too: every
- * layer is two presses away.
+ * LAYERS: a panel beside the map, which stays in view and changes with every
+ * press. One list of switches, those that are on first, then the ones the
+ * driver uses most (the order holds while the panel is open, so a row never
+ * moves under a finger), and four buttons on the map: DRIVE and SKY (the
+ * presets), OFF (everything) and ALL (every layer by group, and DISPLAY).
+ *
+ * The panel needs car API level 7 (a list over the map) or 5 (the map's own
+ * list); an older Android Auto shows the same list full screen.
  */
 class LayersScreen(carContext: CarContext, private val renderer: CarMapRenderer) : Screen(carContext) {
     private val prefs = Prefs(carContext)
+    private val layers = LayerSwitch(renderer, prefs)
+    private var shown: List<CarLayers.Layer>? = null
+    private var shownFor: Set<String>? = null
 
     init {
         invalidateOnLayers()
     }
 
-    private fun preset(keys: Set<String>) {
-        if (!renderer.applyLayers(keys)) prefs.carLayers = keys
-        val car = CarLayers.ALL.map { it.key }.toSet()
-        CarLayers.setOn(((CarLayers.on ?: prefs.carLayers) - car) + (keys intersect car))
+    /** What the panel lists, in its order, within `rows`. */
+    private fun pick(rows: Int): List<CarLayers.Layer> {
+        val available = CarLayers.available
+        shown?.takeIf { shownFor == available }?.let { return it }
+        val on = layers.on
+        return CarLayers.ALL
+            .filter { available == null || it.key in available || it.key in on }
+            .sortedWith(
+                compareByDescending<CarLayers.Layer> { it.key in on }
+                    .thenByDescending { prefs.carLayerUses(it.key) }
+                    .thenByDescending { it.key in Prefs.CAR_DEFAULT_LAYERS },
+            )
+            .take(rows.coerceAtLeast(1))
+            .also {
+                shown = it
+                shownFor = available
+            }
+    }
+
+    private fun list(rows: Int, toggles: Boolean): ItemList {
+        val on = layers.on
+        val list = ItemList.Builder()
+        for (layer in pick(rows)) {
+            val lit = layer.key in on
+            val row = Row.Builder()
+                .setTitle(carContext.getString(layer.title))
+                .setImage(carContext.icon(layer.icon), Row.IMAGE_TYPE_ICON)
+            if (toggles) {
+                row.setToggle(Toggle.Builder { checked -> layers.set(layer.key, checked) }.setChecked(lit).build())
+            } else {
+                row.addText(carContext.getString(if (lit) R.string.car_layer_on else R.string.car_group_off))
+                    .setOnClickListener { layers.set(layer.key, layer.key !in layers.on) }
+            }
+            list.addItem(row.build())
+        }
+        return list.build()
+    }
+
+    private fun button(@StringRes title: Int, @DrawableRes icon: Int, onClick: () -> Unit): Action =
+        Action.Builder()
+            .setTitle(carContext.getString(title))
+            .setIcon(carContext.icon(icon))
+            .setOnClickListener(onClick)
+            .build()
+
+    private fun buttons(): ActionStrip {
+        val strip = ActionStrip.Builder()
+        for (p in CarLayers.PRESETS) strip.addAction(button(p.title, p.icon) { layers.only(p.keys) })
+        return strip
+            .addAction(button(R.string.car_layers_off, R.drawable.ic_car_hide) { layers.only(emptySet()) })
+            .addAction(button(R.string.car_layers_all, R.drawable.ic_car_layers) { all() })
+            .build()
+    }
+
+    private fun all() = screenManager.push(LayerGroupsScreen(carContext, renderer))
+
+    override fun onGetTemplate(): Template {
+        val level = carContext.carAppApiLevel
+        return when {
+            level >= CarAppApiLevels.LEVEL_7 -> overMap()
+            level >= CarAppApiLevels.LEVEL_5 -> besideMap(toggles = level >= CarAppApiLevels.LEVEL_6)
+            else -> fullScreen()
+        }
+    }
+
+    // A list over the live map: experimental in this Car App Library version,
+    // stable in the hosts that report car API level 7.
+    @androidx.annotation.OptIn(ExperimentalCarApi::class)
+    @Suppress("DEPRECATION")
+    private fun overMap(): Template =
+        MapWithContentTemplate.Builder()
+            .setContentTemplate(
+                ListTemplate.Builder()
+                    .setTitle(carContext.getString(R.string.car_layers))
+                    .setHeaderAction(Action.BACK)
+                    .setSingleList(list(carContext.listLimit(), toggles = true))
+                    .build(),
+            )
+            .setActionStrip(buttons())
+            .build()
+
+    private fun besideMap(toggles: Boolean): Template =
+        MapTemplate.Builder()
+            .setHeader(
+                Header.Builder()
+                    .setTitle(carContext.getString(R.string.car_layers))
+                    .setStartHeaderAction(Action.BACK)
+                    .build(),
+            )
+            .setItemList(list(carContext.listLimit(ConstraintManager.CONTENT_LIMIT_TYPE_PLACE_LIST), toggles))
+            .setActionStrip(buttons())
+            .build()
+
+    // Two actions fit in a list's header, one of them titled: ALL, and OFF by its glyph.
+    @Suppress("DEPRECATION")
+    private fun fullScreen(): Template =
+        ListTemplate.Builder()
+            .setTitle(carContext.getString(R.string.car_layers))
+            .setHeaderAction(Action.BACK)
+            .setActionStrip(
+                ActionStrip.Builder()
+                    .addAction(button(R.string.car_layers_all, R.drawable.ic_car_layers) { all() })
+                    .addAction(
+                        Action.Builder()
+                            .setIcon(carContext.icon(R.drawable.ic_car_hide))
+                            .setOnClickListener { layers.only(emptySet()) }
+                            .build(),
+                    )
+                    .build(),
+            )
+            .setSingleList(list(carContext.listLimit(), toggles = true))
+            .build()
+}
+
+/**
+ * ALL: every layer by group (TRAFFIC, CAMERAS, AIRCRAFT, WEATHER, PLACES), a
+ * row each saying which of its layers are on, then DISPLAY (SPEED, ICON SIZE,
+ * VEHICLE INFO). Six rows, so the whole list fits on any host, and each
+ * group's own list fits too.
+ */
+class LayerGroupsScreen(carContext: CarContext, private val renderer: CarMapRenderer) : Screen(carContext) {
+    private val prefs = Prefs(carContext)
+
+    init {
+        invalidateOnLayers()
     }
 
     private fun browse(@StringRes title: Int, @DrawableRes icon: Int, text: String, open: () -> Screen): Row =
@@ -345,28 +520,9 @@ class LayersScreen(carContext: CarContext, private val renderer: CarMapRenderer)
             carContext.getString(R.string.car_vehicle_info).takeIf { prefs.carVehicleInfo },
         ).joinToString(" · ")
         list.addItem(browse(R.string.car_group_display, R.drawable.ic_car_display, display) { DisplayScreen(carContext, renderer) })
-        // The header holds two actions, one of them titled: DRIVE says what it
-        // is, SKY is its aircraft glyph.
-        val (drive, sky) = CarLayers.PRESETS
-        val presets = ActionStrip.Builder()
-            .addAction(
-                Action.Builder()
-                    .setTitle(carContext.getString(drive.title))
-                    .setIcon(carContext.icon(drive.icon))
-                    .setOnClickListener { preset(drive.keys) }
-                    .build(),
-            )
-            .addAction(
-                Action.Builder()
-                    .setIcon(carContext.icon(sky.icon))
-                    .setOnClickListener { preset(sky.keys) }
-                    .build(),
-            )
-            .build()
         return ListTemplate.Builder()
             .setTitle(carContext.getString(R.string.car_layers))
             .setHeaderAction(Action.BACK)
-            .setActionStrip(presets)
             .setSingleList(list.build())
             .build()
     }
@@ -382,28 +538,15 @@ class LayersScreen(carContext: CarContext, private val renderer: CarMapRenderer)
  */
 class LayerGroupScreen(
     carContext: CarContext,
-    private val renderer: CarMapRenderer,
+    renderer: CarMapRenderer,
     private val group: CarLayers.Group,
 ) : Screen(carContext) {
-    private val prefs = Prefs(carContext)
+    private val switch = LayerSwitch(renderer, Prefs(carContext))
     private var shown: List<CarLayers.Layer>? = null
     private var shownFor: Set<String>? = null
 
     init {
         invalidateOnLayers()
-    }
-
-    private fun onNow(): Set<String> = CarLayers.on ?: prefs.carLayers
-
-    private fun setLayer(key: String, checked: Boolean) {
-        renderer.onDriverAction()
-        val now = onNow().toMutableSet()
-        if (checked) now += key else now -= key
-        if (!renderer.toggleLayer(key, checked)) {
-            // The page is not up yet: the next start takes it from here.
-            prefs.carLayers = now intersect CarLayers.ALL.map { it.key }.toSet()
-        }
-        CarLayers.setOn(now)
     }
 
     /** The group's layers to list, in order, within `rows`: those on first when they do not all fit. */
@@ -418,7 +561,7 @@ class LayerGroupScreen(
 
     @Suppress("DEPRECATION")
     override fun onGetTemplate(): Template {
-        val on = onNow()
+        val on = switch.on
         val available = CarLayers.available
         val layers = shown?.takeIf { shownFor == available }
             ?: pick(carContext.listLimit().coerceAtLeast(1), available, on).also {
@@ -437,7 +580,7 @@ class LayerGroupScreen(
         }
         val list = ItemList.Builder()
         for (layer in layers) {
-            val toggle = Toggle.Builder { checked -> setLayer(layer.key, checked) }
+            val toggle = Toggle.Builder { checked -> switch.set(layer.key, checked) }
                 .setChecked(layer.key in on)
                 .build()
             list.addItem(

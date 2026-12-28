@@ -6,8 +6,10 @@
 //   OSRM on the FOSSGIS servers (feed 'osrm'): drive, walk, bike. It cannot
 //     avoid motorways (exclude=motorway answers 400 there).
 //   Valhalla on the FOSSGIS servers (feed 'valhalla'): drive, walk, bike, and
-//     avoid-highways (costing_options.auto.use_highways = 0). Live-tested Oct
-//     2026 (the parser tests use real answers, test/fixtures).
+//     avoid-highways (costing_options.auto.exclude_highways: none at all;
+//     use_highways 0 only makes them dear, and on Indio to Los Angeles two of
+//     three routes still took one). Live-tested Oct and Dec 2026 (the parser
+//     tests use real answers, test/fixtures).
 //   TomTom Routing (feed 'tomtom-routing', the proxy's TOMTOM_API_KEY):
 //     traffic-aware travel times (computeTravelTimeFor=all gives the traffic
 //     delay), avoid=motorways, traffic sections. Per the provider's
@@ -201,7 +203,7 @@ export const valhalla = {
   /**
    * GET /route?json={...}: two stops (the first with the vehicle's heading
    * when it is moving, so a reroute does not start by turning round), the
-   * costing for the mode, use_highways 0 to avoid highways, two alternates.
+   * costing for the mode, no highways when they are to be avoided, two alternates.
    */
   request(from, to, { mode = 'drive', avoidHighways = false, heading = null } = {}) {
     const [a, b] = checkStops(from, to);
@@ -218,7 +220,7 @@ export const valhalla = {
       alternates: 2,
     };
     if (avoidHighways && costing === 'auto')
-      body.costing_options = { auto: { use_highways: 0 } };
+      body.costing_options = { auto: { exclude_highways: true } };
     return { feed: 'valhalla', path: '/route', params: { json: JSON.stringify(body) } };
   },
   /** Valhalla /route answer (trip + alternates) -> Route[]. */
@@ -282,6 +284,7 @@ export const valhalla = {
         provider: 'valhalla',
         mode,
         avoidHighways: Boolean(avoidHighways && mode === 'drive'),
+        usesHighway: Boolean(trip.summary?.has_highway),
         distanceM: Math.round((Number(trip.summary?.length) || 0) * unit),
         durationS: Math.round(Number(trip.summary?.time) || 0),
         summary: summaryFromSteps(steps),

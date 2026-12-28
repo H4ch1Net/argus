@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { feeds } from '../feeds.js';
-import { osrmStopsAllowed, valhallaQueryOk } from '../feeds/nav.js';
+import { surveyRequest } from '../../core/nav/compare.js';
+import { osrmStopsAllowed, valhallaQueryOk, valhallaTraceOk } from '../feeds/nav.js';
 import { createRequestHandler } from '../lib/app.js';
 import { loadConfig } from '../lib/config.js';
 import { buildUpstreamUrl } from '../lib/relay.js';
@@ -279,6 +280,29 @@ test('valhalla: every request core sends passes; other shapes do not', () => {
   );
   assert.equal(valhallaQueryOk('{not json'), false);
   assert.equal(valhallaQueryOk('x'.repeat(2000)), false);
+  // Timing a line: that one shape, and nothing dressed up as it.
+  const trace = JSON.parse(
+    surveyRequest({
+      distanceM: 1000,
+      geometry: [
+        [-116.2, 33.7],
+        [-116.21, 33.7],
+        [-116.22, 33.71],
+      ],
+    }).params.json,
+  );
+  assert.equal(valhallaTraceOk(JSON.stringify(trace)), true);
+  for (const patch of [
+    { shape_match: 'edge_walk' },
+    { costing: 'truck' },
+    { encoded_polyline: 'a b' },
+    { encoded_polyline: 'x'.repeat(7001) },
+    { trace_options: {} },
+    { filters: { action: 'exclude', attributes: [] } },
+    { filters: { action: 'include', attributes: ['edge.way_id'] } },
+  ])
+    assert.equal(valhallaTraceOk(JSON.stringify({ ...trace, ...patch })), false);
+  assert.equal(pathOk('valhalla', '/trace_attributes'), true);
   assert.equal(pathOk('valhalla', '/route'), true);
   assert.equal(pathOk('valhalla', '/sources_to_targets'), false);
   assert.equal(pathOk('valhalla', '/isochrone'), false);

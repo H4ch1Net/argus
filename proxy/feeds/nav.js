@@ -77,6 +77,41 @@ const only = (obj, keys) =>
  * most two alternates. Anything else (matrix, isochrone, more stops, other
  * costing options) is refused, so /feed/valhalla cannot drive heavy work.
  */
+// What core/nav/compare.js reads of each stretch of a route (SURVEY_ATTRIBUTES
+// there; proxy/test/navFeeds.test.js keeps the two alike).
+const SURVEY_ATTRIBUTES = [
+  'edge.length',
+  'edge.road_class',
+  'edge.speed_limit',
+  'edge.traffic_signal',
+  'node.elapsed_time',
+  'node.traffic_signal',
+  'node.transition_time',
+];
+
+/** Valhalla trace_attributes: one line to survey, the attributes core reads, nothing else. */
+export function valhallaTraceOk(json) {
+  if (typeof json !== 'string' || json.length > 8000) return false;
+  let b;
+  try {
+    b = JSON.parse(json);
+  } catch {
+    return false;
+  }
+  return (
+    only(b, ['encoded_polyline', 'shape_match', 'costing', 'filters']) &&
+    typeof b.encoded_polyline === 'string' &&
+    /^[?-~]{8,7000}$/.test(b.encoded_polyline) &&
+    b.shape_match === 'map_snap' &&
+    b.costing === 'auto' &&
+    only(b.filters, ['action', 'attributes']) &&
+    b.filters.action === 'include' &&
+    Array.isArray(b.filters.attributes) &&
+    b.filters.attributes.length === SURVEY_ATTRIBUTES.length &&
+    b.filters.attributes.every((x, i) => x === SURVEY_ATTRIBUTES[i])
+  );
+}
+
 export function valhallaQueryOk(json) {
   if (typeof json !== 'string' || json.length > 1024) return false;
   let b;
@@ -116,9 +151,9 @@ export function valhallaQueryOk(json) {
     return false;
   if ('costing_options' in b) {
     const o = b.costing_options;
-    if (b.costing !== 'auto' || !only(o, ['auto']) || !only(o.auto, ['use_highways']))
+    if (b.costing !== 'auto' || !only(o, ['auto']) || !only(o.auto, ['exclude_highways']))
       return false;
-    if (![0, 0.5, 1].includes(o.auto.use_highways)) return false;
+    if (typeof o.auto.exclude_highways !== 'boolean') return false;
   }
   if ('directions_options' in b) {
     const d = b.directions_options;
@@ -322,7 +357,8 @@ export const feeds = [
     // Directions (Valhalla on the FOSSGIS servers, valhalla1.openstreetmap.de):
     // drive, walk, cycle, and driving that avoids highways (OSRM there cannot:
     // exclude=motorway answers 400). Keyless; live-tested Oct 2026 (GET
-    // /route?json=..., use_highways 0 honoured, maneuvers with instructions).
+    // /route?json=..., maneuvers with instructions; exclude_highways and
+    // /trace_attributes, which surveys a line it is given, Dec 2026).
     // The FOSSGIS usage policy is as for OSRM: a valid User-Agent, about one
     // request a second, no heavy use, attribution. The client asks only on an
     // explicit plan or a reroute (at most every 10 s); the governor caps a
@@ -331,11 +367,12 @@ export const feeds = [
     id: 'valhalla',
     baseUrl: 'https://valhalla1.openstreetmap.de',
     methods: ['GET'],
-    allowPaths: [exactPath('/route')],
+    allowPaths: [exactPath('/route'), exactPath('/trace_attributes')],
+    // The two shapes share no required key: a body is one or the other.
     allowQuery: (q) =>
       noRepeats(q) &&
       [...q.keys()].every((k) => k === 'json') &&
-      valhallaQueryOk(q.get('json')),
+      (valhallaQueryOk(q.get('json')) || valhallaTraceOk(q.get('json'))),
     headers: UA,
     governor: { ratePerMinute: 30 },
     cache: { ttlMs: 10 * MINUTE },

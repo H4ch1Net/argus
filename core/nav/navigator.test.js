@@ -3,7 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { createNavigator, planErrorMessage, routeCost } from './navigator.js';
+import {
+  createNavigator,
+  planErrorMessage,
+  routeCost,
+  FASTER_EVERY_MS,
+} from './navigator.js';
 import { createDriveSim } from './simulate.js';
 import { destination } from './geo.js';
 
@@ -57,7 +62,8 @@ test('plan: OSRM first, routes ranked with the signal wait, previewing', async (
   assert.equal(Object.isFrozen(nav.state), true);
   assert.deepEqual(
     proxy.calls.map((c) => c.feed),
-    ['osrm', 'overpass'],
+    // Both routers, the survey (down here, twice asked), then the lights.
+    ['valhalla', 'osrm', 'valhalla', 'valhalla', 'overpass'],
   );
 });
 
@@ -65,7 +71,7 @@ test('avoid highways goes to Valhalla; a failing router falls back to the next',
   const proxy = fakeProxy({
     valhalla: (path, params) => {
       assert.deepEqual(JSON.parse(params.json).costing_options, {
-        auto: { use_highways: 0 },
+        auto: { exclude_highways: true },
       });
       return fixture('valhalla-sf-avoid.json');
     },
@@ -111,7 +117,11 @@ test('TomTom with traffic when the proxy has the key; learnt when it has not', a
   await n2.plan(FROM, TO);
   assert.deepEqual(
     p2.calls.map((c) => c.feed),
-    ['tomtom-routing', 'osrm', 'osrm'],
+    [
+      'tomtom-routing',
+      ...['valhalla', 'osrm', 'valhalla'],
+      ...['valhalla', 'osrm', 'valhalla'],
+    ],
   );
   assert.equal(n2.traffic, false);
 });
@@ -334,4 +344,133 @@ test('replan: a new route to the same place; the driven one stays if none is fou
   assert.equal(nav.state.route, next);
   assert.equal(nav.state.status, 'navigating');
   assert.deepEqual(nav.state.destination, TO);
+});
+
+// ------------------------------------------------- the quickest, really
+
+const straight = (dLat, n = 40) =>
+  Array.from({ length: n + 1 }, (_, i) => [
+    -122.4194 + (0.0046 * i) / n,
+    37.7749 - (0.015 * i) / n + dLat * Math.sin((Math.PI * i) / n),
+  ]);
+const osrmRoute = (geometry, duration) => ({
+  geometry: { coordinates: geometry },
+  distance: 1700,
+  duration,
+  legs: [
+    {
+      summary: '',
+      steps: [
+        {
+          name: 'A',
+          distance: 1700,
+          duration,
+          maneuver: { type: 'depart', location: geometry[0] },
+        },
+        {
+          name: 'A',
+          distance: 0,
+          duration: 0,
+          maneuver: { type: 'arrive', location: geometry.at(-1) },
+        },
+      ],
+    },
+  ],
+});
+
+test('OSRM and Valhalla on one clock: the quickest leads, whoever found it', async () => {
+  const traced = [];
+  const proxy = fakeProxy({
+    // OSRM likes its first route better; it is the slower one on the road.
+    osrm: {
+      code: 'Ok',
+      routes: [osrmRoute(straight(0.004), 200), osrmRoute(straight(-0.004), 210)],
+    },
+    valhalla: (path, params) => {
+      if (path === '/route')
+        return Promise.reject(Object.assign(new Error('442'), { status: 400 }));
+      const b = JSON.parse(params.json);
+      traced.push(b.shape_match);
+      const time = traced.length === 1 ? 400 : 260;
+      return { edges: [{ length: 1.7, end_node: { elapsed_time: time } }] };
+    },
+  });
+  const nav = createNavigator({
+    proxyClient: proxy,
+    hasFeed: () => false,
+    signals: false,
+  });
+  const routes = await nav.plan(FROM, TO);
+  assert.deepEqual(traced, ['map_snap', 'map_snap']);
+  assert.deepEqual(
+    routes.map((r) => r.durationS),
+    [260, 400],
+  );
+  // The steps are on the same clock, or the arrival time would drift.
+  assert.equal(routes[0].steps[0].durationS, 260);
+});
+
+test('lights counted late re-rank the routes, unless one was picked by hand', async () => {
+  for (const pick of [false, true]) {
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const a = straight(0.004);
+    // Ten lights on the quicker route: 120 s of waiting.
+    const lights = a
+      .filter((_, i) => i % 4 === 2)
+      .map(([lon, lat], i) => ({ type: 'node', id: i, lat, lon }));
+    const proxy = fakeProxy({
+      osrm: { code: 'Ok', routes: [osrmRoute(a, 200), osrmRoute(straight(-0.004), 230)] },
+      overpass: () => gate.then(() => ({ elements: lights })),
+    });
+    const nav = createNavigator({ proxyClient: proxy, hasFeed: () => false });
+    const [first, second] = await nav.plan(FROM, TO, { signalWaitMs: 5 });
+    assert.equal(nav.state.route, first);
+    if (pick) nav.select(first.id);
+    release();
+    for (let i = 0; i < 6; i += 1) await flush();
+    assert.equal(nav.state.routes[0], second);
+    assert.equal(nav.state.route, pick ? first : second);
+  }
+});
+
+test('live traffic: a clearly quicker way ahead is offered, and taken when asked', async () => {
+  let t = 5_000_000;
+  const tt = fixture('tomtom-route-documented.json');
+  const long = structuredClone(tt);
+  for (const r of long.routes) {
+    const k = 1800 / r.summary.travelTimeInSeconds;
+    r.summary.travelTimeInSeconds = 1800;
+    for (const i of r.guidance.instructions) i.travelTimeInSeconds *= k;
+  }
+  let answer = long;
+  const proxy = fakeProxy({ 'tomtom-routing': () => answer });
+  const nav = createNavigator({
+    proxyClient: proxy,
+    hasFeed: (id) => id === 'tomtom-routing',
+    signals: false,
+    now: () => t,
+  });
+  const [route] = await nav.plan(FROM, TO);
+  nav.start(route);
+  const at = createDriveSim(route).fixAt(5, t);
+  nav.update({ ...at, t });
+  assert.equal(proxy.calls.length, 1, 'not asked again at once');
+  // Another way, ten minutes quicker.
+  answer = structuredClone(long);
+  answer.routes = [answer.routes[0]];
+  answer.routes[0].summary.travelTimeInSeconds = 600;
+  for (const leg of answer.routes[0].legs)
+    leg.points = leg.points.map((p, i, all) => ({
+      latitude: p.latitude,
+      longitude: p.longitude + 0.02 * Math.sin((Math.PI * i) / (all.length - 1)),
+    }));
+  t += FASTER_EVERY_MS;
+  nav.update({ ...at, t });
+  for (let i = 0; i < 4; i += 1) await flush();
+  assert.ok(nav.state.faster?.savesS > 600, String(nav.state.faster?.savesS));
+  assert.equal(nav.state.route, route, 'offered, not taken');
+  const taken = nav.takeFaster();
+  assert.equal(nav.state.route, taken);
+  assert.equal(nav.state.faster, undefined);
 });

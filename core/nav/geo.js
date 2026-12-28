@@ -88,6 +88,31 @@ export function decodePolyline(str, precision = 6) {
   return out;
 }
 
+/** [lon, lat][] -> an encoded polyline (precision 6: Valhalla's). */
+export function encodePolyline(coords, precision = 6) {
+  const f = 10 ** precision;
+  const num = (d) => {
+    let v = d < 0 ? ~(d << 1) : d << 1;
+    let out = '';
+    while (v >= 0x20) {
+      out += String.fromCharCode((0x20 | (v & 0x1f)) + 63);
+      v >>>= 5;
+    }
+    return out + String.fromCharCode(v + 63);
+  };
+  let out = '';
+  let y = 0;
+  let x = 0;
+  for (const [lon, lat] of coords) {
+    const yi = Math.round(lat * f);
+    const xi = Math.round(lon * f);
+    out += num(yi - y) + num(xi - x);
+    y = yi;
+    x = xi;
+  }
+  return out;
+}
+
 /** Keep the [lon, lat] pairs that are numbers on the globe; drop repeats. */
 export function cleanLine(coords) {
   const out = [];

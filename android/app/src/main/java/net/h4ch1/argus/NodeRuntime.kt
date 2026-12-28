@@ -92,6 +92,21 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("carAvoidHighways", false)
         set(v) = sp.edit().putBoolean("carAvoidHighways", v).apply()
 
+    /** A destination set on the phone, waiting for the car (car/CarLink.kt): JSON, or null. */
+    var carWaiting: String?
+        get() = sp.getString("carWaiting", null)
+        set(v) = sp.edit().putString("carWaiting", v).apply()
+
+    /** The layers HIDE took off the car map, for SHOW to bring back. */
+    var carHidden: Set<String>
+        get() = sp.getStringSet("carHidden", null)?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("carHidden", v.toSet()).apply()
+
+    /** How often each layer was switched on in the car: the quick list's order. */
+    fun carLayerUses(key: String): Int = sp.getInt("carUse.$key", 0)
+
+    fun countCarLayer(key: String) = sp.edit().putInt("carUse.$key", carLayerUses(key) + 1).apply()
+
     /** Whether the car session has asked for the car data permissions (asked once). */
     var carDataAsked: Boolean
         get() = sp.getBoolean("carDataAsked", false)

@@ -90,7 +90,7 @@ test('Valhalla: pinned request; avoid-highways answer with two alternates', () =
   assert.equal(req.feed, 'valhalla');
   assert.equal(req.path, '/route');
   const body = JSON.parse(req.params.json);
-  assert.deepEqual(body.costing_options, { auto: { use_highways: 0 } });
+  assert.deepEqual(body.costing_options, { auto: { exclude_highways: true } });
   assert.equal(body.costing, 'auto');
   assert.equal(body.alternates, 2);
   assert.deepEqual(body.locations[0], {

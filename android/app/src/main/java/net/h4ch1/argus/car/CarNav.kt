@@ -5,11 +5,15 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.annotation.DrawableRes
+import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.CarToast
 import androidx.car.app.ScreenManager
+import androidx.car.app.model.Action
+import androidx.car.app.model.Alert
 import androidx.car.app.model.CarColor
 import androidx.car.app.model.CarIcon
+import androidx.car.app.model.CarText
 import androidx.car.app.model.DateTimeWithZone
 import androidx.car.app.model.Distance
 import androidx.car.app.navigation.NavigationManager
@@ -22,6 +26,7 @@ import androidx.car.app.navigation.model.RoutingInfo
 import androidx.car.app.navigation.model.Step
 import androidx.car.app.navigation.model.TravelEstimate
 import androidx.car.app.navigation.model.Trip
+import androidx.car.app.versioning.CarAppApiLevels
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -52,6 +57,8 @@ interface CarPageListener {
     fun onNav(json: String) {}
 
     fun onVoice(json: String) {}
+
+    fun onFaster(json: String) {}
 }
 
 // ------------------------------------------------------------------ model
@@ -168,6 +175,12 @@ data class CarRoute(
     val trafficDelayS: Long,
     val signals: Int,
     val avoidHighways: Boolean,
+    /** How much longer than the quickest route of the list, in seconds. */
+    val extraS: Long,
+    /** The time counts live traffic. */
+    val live: Boolean,
+    /** Some of it is a highway (none may exist without, whatever was asked). */
+    val highway: Boolean,
 ) {
     companion object {
         fun parse(o: JSONObject?): CarRoute? {
@@ -183,6 +196,9 @@ data class CarRoute(
                 trafficDelayS = (o.num("trafficDelayS") ?: 0.0).roundToLong().coerceAtLeast(0),
                 signals = (o.num("signals") ?: 0.0).toInt().coerceAtLeast(0),
                 avoidHighways = o.optBoolean("avoidHighways", false),
+                extraS = (o.num("extraS") ?: 0.0).roundToLong().coerceAtLeast(0),
+                live = o.optBoolean("live", false),
+                highway = o.optBoolean("highway", false),
             )
         }
     }
@@ -360,12 +376,16 @@ fun maneuverIcon(context: CarContext, name: String): CarIcon =
  *                                                              nav(json), about once a second
  *
  *                  voice(kind, uri, reqId)                     voice(json)
+ *                  takeFaster(), dismissFaster()               faster(json)
  *
  * It tells Android Auto when navigation starts and ends (NavigationManager),
  * stops when Android Auto asks (another app, or the car, starts navigating),
  * sends the trip to the car's cluster display (updateTrip), and keeps the
  * last five destinations. If the page reloads mid-route (its renderer died),
  * the route is planned again to the same destination and followed on.
+ *
+ * The phone app reaches it through CarLink: a destination set there comes in
+ * by receive(), and the progress goes back for the phone to show.
  *
  * Gemini and Google Assistant reach it through onIntent: "navigate to ..."
  * shows the route and drives it (or lists the matches when the best is far),
@@ -407,9 +427,11 @@ class CarNav(
         // Must be set before navigationStarted(), on the main thread.
         manager.setNavigationManagerCallback(this)
         lifecycle.addObserver(this)
+        CarLink.attach(this)
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
+        CarLink.detach(this)
         main.removeCallbacksAndMessages(null)
         searches.clear()
         routeRequest = null
@@ -568,6 +590,8 @@ class CarNav(
         destination = null
         info = null
         renderer.stopNav()
+        dismissAlert()
+        CarLink.onNav(this, null, null)
         if (was) {
             try {
                 manager.navigationEnded()
@@ -587,6 +611,7 @@ class CarNav(
                 if (!navigating) return
                 val arrivedNow = next.status == "arrived" && info?.status != "arrived"
                 info = next
+                CarLink.onNav(this, next, json)
                 if (arrivedNow) main.postDelayed(endAfterArrival, ARRIVED_END_MS)
                 updateTrip(next)
                 changed()
@@ -604,8 +629,85 @@ class CarNav(
     override fun onPageMounted() {
         pageMounted = true
         val dest = destination
-        if (navigating && dest != null) resume(dest, 1)
+        if (navigating && dest != null) {
+            resume(dest, 1)
+        } else if (pendingVoice == null) {
+            CarLink.take(carContext)?.let { receive(it.place, it.avoidHighways, it.start) }
+        }
         sendVoice()
+    }
+
+    // ----------------------------------------------------------- the phone
+
+    /**
+     * A destination set on the phone: its route, and the drive to it. False
+     * while the map page is still starting (it is taken when it is up).
+     */
+    fun receive(place: CarPlace, avoidHighways: Boolean, autoStart: Boolean): Boolean {
+        if (!pageMounted) return false
+        prefs.carAvoidHighways = avoidHighways
+        renderer.onDriverAction()
+        val screens = carContext.getCarService(ScreenManager::class.java)
+        screens.popToRoot()
+        screens.push(RoutePreviewScreen(carContext, this, place, autoStart))
+        toast(carContext.getString(R.string.car_from_phone, place.name.uppercase(Locale.ROOT)))
+        return true
+    }
+
+    // ----------------------------------------------------- a quicker route
+
+    private var alertUp = false
+
+    /** The page found a quicker way in live traffic: offered, never taken by itself. */
+    override fun onFaster(json: String) {
+        val o = try {
+            JSONObject(json)
+        } catch (e: JSONException) {
+            Log.w(TAG, "bad faster route from the page", e)
+            return
+        }
+        val minutes = ((o.num("savesS") ?: 0.0) / 60).roundToLong().toInt()
+        if (!navigating || minutes < 1) return dismissAlert()
+        val title = carContext.getString(R.string.car_faster, minutes)
+        if (carContext.carAppApiLevel < CarAppApiLevels.LEVEL_5) return toast(title)
+        val via = o.str("summary", 120).uppercase(Locale.ROOT)
+        val b = Alert.Builder(FASTER_ALERT, CarText.create(title), FASTER_MS)
+            .setIcon(carContext.icon(R.drawable.ic_car_navigate))
+            .addAction(
+                Action.Builder()
+                    .setTitle(carContext.getString(R.string.car_faster_take))
+                    .setOnClickListener {
+                        dismissAlert()
+                        renderer.takeFaster()
+                    }
+                    .build(),
+            )
+            .addAction(
+                Action.Builder()
+                    .setTitle(carContext.getString(R.string.car_faster_keep))
+                    .setOnClickListener {
+                        dismissAlert()
+                        renderer.dismissFaster()
+                    }
+                    .build(),
+            )
+        if (via.isNotEmpty()) b.setSubtitle(CarText.create(carContext.getString(R.string.car_route_via, via)))
+        try {
+            carContext.getCarService(AppManager::class.java).showAlert(b.build())
+            alertUp = true
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "alert refused", e)
+        }
+    }
+
+    private fun dismissAlert() {
+        if (!alertUp) return
+        alertUp = false
+        try {
+            carContext.getCarService(AppManager::class.java).dismissAlert(FASTER_ALERT)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "alert not dismissed", e)
+        }
     }
 
     // -------------------------------------------------------------- voice
@@ -802,6 +904,8 @@ class CarNav(
          * "home", "work", "saved", "recent"; core/nav/search.js SAVED_QUERY).
          */
         const val SAVED_QUERY = "@saved"
+        private const val FASTER_ALERT = 1
+        private const val FASTER_MS = 20_000L
         private const val MAX_RECENTS = 5
         private const val MAX_RESULTS = 12
         private const val MAX_ROUTES = 3

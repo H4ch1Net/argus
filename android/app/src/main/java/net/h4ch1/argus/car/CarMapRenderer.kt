@@ -260,6 +260,11 @@ class CarMapRenderer(
 
     fun stopNav() = js("stopNav()")
 
+    /** Follow the quicker way the page offered (CarNav.onFaster), or leave it. */
+    fun takeFaster() = js("takeFaster()")
+
+    fun dismissFaster() = js("dismissFaster()")
+
     /**
      * A place or an action from Gemini or Google Assistant (a geo: or
      * geo.action: URI; kind "navigate", "search" or "action"). The page reads
@@ -353,10 +358,8 @@ class CarMapRenderer(
 
     override fun onFling(velocityX: Float, velocityY: Float) {
         flushGestures()
-        js(
-            "pan(${num(velocityX / density * FLING_SECONDS)}," +
-                "${num(velocityY / density * FLING_SECONDS)},$FLING_MS)",
-        )
+        // The page rolls the map on from this speed and slows it (glide.js).
+        js("fling(${num(velocityX / density)},${num(velocityY / density)})")
     }
 
     override fun onScale(focusX: Float, focusY: Float, scaleFactor: Float) {
@@ -685,6 +688,13 @@ class CarMapRenderer(
             main.post { pageListener?.onNav(body) }
         }
 
+        /** Live traffic found a quicker way ({"savesS","summary"}; 0: no longer). */
+        @JavascriptInterface
+        fun faster(json: String?) {
+            val body = json?.takeIf { it.length <= 1_000 } ?: return
+            main.post { pageListener?.onFaster(body) }
+        }
+
         /** How smoothly the map drew over the last stretch of driving (shell-car/perf.js). */
         @JavascriptInterface
         fun perf(json: String?) {
@@ -739,8 +749,6 @@ class CarMapRenderer(
         const val TAG = "ArgusCar"
         const val DISPLAY_NAME = "argus-car"
         const val UI_SCALE = 1.25f
-        const val FLING_SECONDS = 0.25f
-        const val FLING_MS = 450
         const val FRAME_MS = 16L
         const val MAX_JSON = 64 * 1024
 
