@@ -94,43 +94,108 @@ test('custom actions read their act and parameters', () => {
   assert.equal(parseGeoIntent('geo.action:?act=exit_navigation').act, 'exit_navigation');
 });
 
-test('a voice "navigate to" starts at once on one match or a close best match', () => {
+test('a voice "navigate to" drives off only when one place can be meant', () => {
   const req = parseGeoIntent('geo:0,0?q=walmart');
   const near = { name: 'Walmart', lat: 33.7, lon: -116.2, distanceM: 4000 };
-  const far = { name: 'Walmart', lat: 34.1, lon: -117.3, distanceM: AUTO_START_M + 1 };
-  assert.deepEqual(planGeoIntent(req, [near, far]), {
+  const other = { name: 'Walmart', lat: 33.8, lon: -116.4, distanceM: 21_000 };
+  assert.deepEqual(planGeoIntent(req, [near]), {
     kind: 'route',
     place: near,
     autoStart: true,
   });
-  // The best match far away, a same-named one close: the close one.
-  assert.equal(planGeoIntent(req, [far, near]).place, near);
-  // The best match far away, others not so named: the driver picks.
-  const super_ = { ...near, name: 'Walmart Supercenter' };
-  const list = planGeoIntent(req, [far, super_]);
-  assert.equal(list.kind, 'list');
-  assert.equal(list.results.length, 2);
-  // The best match far, the very name asked for close by: that one.
-  const depot = planGeoIntent(parseGeoIntent('geo:0,0?q=Home+Depot'), [
-    { name: 'Home Depot Power Center', lat: 33.1, lon: -117.1, distanceM: 107_000 },
-    { name: 'The Home Depot', lat: 33.74, lon: -116.21, distanceM: 3100 },
+  // Two of them: the driver is asked, the best first.
+  assert.deepEqual(planGeoIntent(req, [near, other]), {
+    kind: 'list',
+    query: 'walmart',
+    results: [near, other],
+    message: 'WHICH ONE?',
+  });
+  // The same store listed twice is one.
+  const twice = { ...near, lat: near.lat + 0.001 };
+  assert.equal(planGeoIntent(req, [near, twice]).autoStart, true);
+  // Not the name asked for: shown, not driven to, even alone.
+  const street = { name: 'Jackalope Street', lat: 36.2, lon: -115.2, distanceM: 300_000 };
+  const ranch = parseGeoIntent('geo:0,0?q=Jackalope+Ranch');
+  assert.equal(planGeoIntent(ranch, [street]).kind, 'list');
+  // "The" and initials do not matter.
+  const depot = { name: 'The Home Depot', lat: 33.74, lon: -116.21, distanceM: 3100 };
+  assert.equal(
+    planGeoIntent(parseGeoIntent('geo:0,0?q=Home+Depot'), [depot]).autoStart,
+    true,
+  );
+  // Hours away: its route is shown, one press from driving.
+  const far = { ...near, distanceM: AUTO_START_M + 1 };
+  assert.equal(planGeoIntent(req, [far]).autoStart, false);
+  assert.equal(planGeoIntent(req, [far]).kind, 'route');
+  // A nearer place whose name begins the same is a choice; a farther one is not.
+  const college = parseGeoIntent('geo:0,0?q=College+of+the+Desert');
+  const main = {
+    name: 'College of the Desert',
+    lat: 33.73,
+    lon: -116.39,
+    distanceM: 15_900,
+  };
+  const campus = {
+    name: 'College of the Desert - Indio Campus',
+    lat: 33.72,
+    lon: -116.21,
+    distanceM: 500,
+  };
+  assert.equal(planGeoIntent(college, [campus, main]).kind, 'list');
+  assert.equal(
+    planGeoIntent(college, [main, { ...campus, distanceM: 40_000 }]).kind,
+    'route',
+  );
+  // A town down the road, not its namesake abroad or a street named after it.
+  const mecca = parseGeoIntent('geo:0,0?q=Mecca');
+  const town = {
+    name: 'Mecca',
+    kind: 'place=village',
+    lat: 33.57,
+    lon: -116.08,
+    distanceM: 21e3,
+  };
+  const plan = planGeoIntent(mecca, [
+    town,
+    { name: 'Mecca', kind: 'city', lat: 21.4, lon: 39.8, distanceM: 13_379_000 },
+    {
+      name: 'Mecca Way',
+      kind: 'highway=service',
+      lat: 33.72,
+      lon: -116.2,
+      distanceM: 2600,
+    },
   ]);
-  assert.equal(depot.kind, 'route');
-  assert.equal(depot.place.name, 'The Home Depot');
-  // Close by but not the name asked for: the driver picks.
-  const la = planGeoIntent(parseGeoIntent('geo:0,0?q=Los+Angeles'), [
-    { name: 'Los Angeles', lat: 34.05, lon: -118.24, distanceM: 191_000 },
-    { name: 'Los Angeles Mine', lat: 33.9, lon: -116.5, distanceM: 60_000 },
-  ]);
-  assert.equal(la.kind, 'list');
-  // One match, however far: that is where to go.
-  assert.equal(planGeoIntent(req, [far]).autoStart, true);
-  // No position (no distance): the best match.
-  assert.equal(planGeoIntent(req, [{ name: 'X', lat: 1, lon: 2 }]).autoStart, true);
+  assert.equal(plan.place, town);
+  assert.equal(plan.autoStart, true);
+  // HOME is HOME.
+  const home = { name: 'Home', kind: 'home', lat: 33.7, lon: -116.3, distanceM: 9000 };
+  assert.equal(
+    planGeoIntent(parseGeoIntent('geo:0,0?q=home'), [home, { ...near, name: 'Home' }])
+      .place,
+    home,
+  );
   assert.deepEqual(planGeoIntent(req, []), {
     kind: 'message',
     message: 'NO PLACES FOUND: WALMART',
   });
+});
+
+test('a point the assistant chose is taken, unless nearer places share its name', () => {
+  const req = parseGeoIntent('geo:0,0?q=33.80,-116.39(Costco)');
+  const it = { name: 'Costco', lat: 33.8, lon: -116.39, distanceM: 18_600 };
+  const nearer = { name: 'Costco', lat: 33.71, lon: -116.29, distanceM: 5500 };
+  assert.equal(planGeoIntent(req, [it]).autoStart, true);
+  assert.equal(
+    planGeoIntent(req, [it, { ...nearer, distanceM: 90_000 }]).autoStart,
+    true,
+  );
+  const list = planGeoIntent(req, [nearer, it]);
+  assert.equal(list.kind, 'list');
+  assert.deepEqual(list.results, [it, nearer]);
+  // Told where: the one standing there is meant.
+  const near = parseGeoIntent('geo:33.80,-116.39?q=Costco');
+  assert.equal(planGeoIntent(near, [nearer, it]).place, it);
 });
 
 test('directions and add a stop show the route without starting it; search lists', () => {

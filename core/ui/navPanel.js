@@ -523,7 +523,7 @@ export function createNavPanel({
     );
   }
 
-  async function runSearch(q) {
+  async function runSearch(q, { typing = false } = {}) {
     const seq = (searchSeq += 1);
     searchAbort?.abort();
     const ac = typeof AbortController === 'function' ? new AbortController() : null;
@@ -532,7 +532,12 @@ export function createNavPanel({
     renderRows(shownSearch ? rows.filter((r) => r.place) : [], 'SEARCHING');
     try {
       const bias = origin2() ?? near0();
-      const found = await nav.search(q, { near: bias, limit: 8, signal: ac?.signal });
+      const found = await nav.search(q, {
+        near: bias,
+        limit: 8,
+        signal: ac?.signal,
+        typing,
+      });
       if (seq !== searchSeq) return;
       renderRows(found.map(placeRow), found.length ? '' : 'NO MATCH');
       shownSearch = true;
@@ -559,7 +564,7 @@ export function createNavPanel({
       showHome();
       return;
     }
-    searchTimer = setTimeout(() => runSearch(q), SEARCH_DEBOUNCE_MS);
+    searchTimer = setTimeout(() => runSearch(q, { typing: true }), SEARCH_DEBOUNCE_MS);
   });
   input.addEventListener('focus', () => {
     if (!input.value.trim()) showHome();

@@ -141,7 +141,7 @@ const round6 = (v) => Math.round(v * 1e6) / 1e6;
  * @param {{ getJson: Function, getBytes: Function }} proxyClient
  * @param {{ keep?: number, concurrency?: number }} [opts]
  */
-export function createRoadTileLoader(proxyClient, { keep = 64, concurrency = 6 } = {}) {
+export function createRoadTileLoader(proxyClient, { keep = 128, concurrency = 6 } = {}) {
   if (!proxyClient?.getBytes || !proxyClient?.getJson) return null;
   let tileset = null; // Promise<string>
   const tiles = new Map(); // "x/y" -> Promise<lines[]>, least recently used first

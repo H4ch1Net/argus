@@ -249,6 +249,7 @@ export function searchPayload(places, here, units = 'metric', max = 8) {
       lon: p.lon,
       distanceM: num(d),
       distance: d === null ? null : carDistance(d, units),
+      ...(Number.isFinite(p.fit) ? { fit: p.fit } : {}),
     });
     if (results.length >= max) break;
   }

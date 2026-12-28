@@ -268,7 +268,7 @@ export function createNavigator({
      * Places for a query, biased near `near` (the user, else the view centre).
      * @returns {Promise<Array<{ id, name, detail, lat, lon, kind }>>}
      */
-    async search(query, { near = null, limit = 8, signal } = {}) {
+    async search(query, { near = null, limit = 8, signal, typing = false } = {}) {
       const client = proxyClient && {
         getJson: (feed, path, opts) =>
           proxyClient.getJson(feed, path, opts).then(
@@ -290,6 +290,7 @@ export function createNavigator({
         places,
         recents,
         roads: roadLoader,
+        typing,
       });
     },
 

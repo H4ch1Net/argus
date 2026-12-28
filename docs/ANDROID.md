@@ -152,8 +152,8 @@ permissions, asked once).
 - **WHERE TO** (top right) opens a search bar. Before you type it lists
   **NEARBY** (gas, EV charging, parking, restaurants, coffee, groceries: two
   presses to the nearest ones), then HOME, WORK, your saved places and your
-  last destinations; type (or speak, when the car allows no keyboard
-  while moving) and places near you appear, each with its distance and where
+  last destinations; type three letters (or speak, when the car allows no
+  keyboard while moving) and places near you appear, each with its distance and where
   it is. Tap one. A kind of place ("gas", "coffee", "parking", "EV
   charging", "pharmacy") lists the nearest of that kind, from the map's own
   OpenStreetMap data.
@@ -185,11 +185,14 @@ Assistant settings, **Default navigation app**; Google documents the setting
 as Settings, Google, Gemini, Default navigation app), and Android Auto may ask
 which app to use the first time.
 
-- **"Navigate to Walmart"**, **"take me to 46211 Jackson Street"**,
-  **"navigate to the nearest gas station"**: the route shows and starts by
-  itself when the match is clear (one place, or the best one within 80 km, or
-  one with exactly that name close by). When it is not ("navigate to Los
-  Angeles": many), the places are listed: tap one.
+- **"Navigate to Costco"**, **"take me to 46211 Jackson Street"**: when only
+  one place can be meant, its route shows and starts by itself. When more than
+  one fits ("Starbucks", "Walmart"), Argus asks **WHICH ONE?** and lists them,
+  each with its street and distance: tap one. Something that only sounds like
+  it is listed, never driven to, and a place more than 80 km away shows its
+  route and waits for NAVIGATE.
+- Say where, and it goes straight there: **"Starbucks on Washington Street"**,
+  **"Target in La Quinta"**, or the name with its address.
 - **"Find coffee near me"**, **"gas stations nearby"**: the list, nearest
   first.
 - **"Directions to ..."** shows the route without starting it; **"add a stop

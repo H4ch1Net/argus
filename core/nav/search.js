@@ -20,8 +20,25 @@
 
 import { searchPlaces } from '../search/places.js';
 import { PHOTON_FEED, PHOTON_PATH, photonParams } from '../search/photon.js';
-import { lookupAddress, parseAddress } from '../search/address.js';
-import { rankPlaces, textScore } from '../search/rank.js';
+import {
+  lookupAddress,
+  parseAddress,
+  nominatimAddressParams,
+  nominatimPlaces,
+} from '../search/address.js';
+import {
+  rankPlaces,
+  textScore,
+  nameFit,
+  placeTokens,
+  kindBonus,
+} from '../search/rank.js';
+import {
+  parseAsk,
+  findLocalNames,
+  streetOf,
+  SAME_PLACE_M,
+} from '../search/localNames.js';
 import {
   parseIntersection,
   lookupIntersection,
@@ -44,6 +61,19 @@ export const INTERSECTION_TIMEOUT_MS = 9000;
 const TOWN_TIMEOUT_MS = 1500;
 /** With a crossing in hand, how long the place search may still take. */
 const CROSSING_GRACE_MS = 1200;
+/** With good matches close by in hand, how long the geocoders may still take. */
+const LOCAL_GRACE_MS = { typing: 500, asked: 2000 };
+/** Past this the first geocoder is slow: the second one is asked as well. */
+const GEOCODER_SLOW_MS = 2500;
+/** While typing, no answer is worth more than this. */
+const TYPING_MAX_MS = 4000;
+/** How long the places in the map's tiles may take. */
+const LOCAL_TIMEOUT_MS = 6000;
+/** Tiles each way round the user: a few while typing, 7 km once asked. */
+const LOCAL_RING = { typing: 2, asked: 3 };
+/** With a match this close, namesakes past FAR_M are noise. */
+const CLOSE_M = 80_000;
+const FAR_M = 300_000;
 
 export const TOMTOM_SEARCH_FEED = 'tomtom-search';
 export const SEARCH_QUERY_MAX = 100;
@@ -193,6 +223,7 @@ const norm = (s) =>
  * streets (`strongCross`); else (a name with "and" in it) they follow the
  * network results when one of those matches the query well, and lead when
  * none does. The same name within 150 m of one already kept is dropped.
+ * `sure`: places the query pins down itself (../search/localNames.js).
  */
 export function mergePlaces(
   offline,
@@ -205,11 +236,15 @@ export function mergePlaces(
     crossings = [],
     strongCross = false,
     nearby = [],
+    sure = [],
   } = {},
 ) {
-  const exact = offline.filter((p) => p.exact);
+  // A big city named as typed leads, but with a position the town of that
+  // name down the road may be the one meant (Mecca, California): ranked.
+  const cities = query && near ? offline.filter((p) => p.exact) : [];
+  const exact = cities.length ? [] : offline.filter((p) => p.exact);
   const rest = offline.filter((p) => !p.exact);
-  let inter = [];
+  let inter = [...cities];
   const longest = Math.max(0, ...networkLists.map((l) => l.length));
   for (let i = 0; i < longest; i += 1)
     for (const l of networkLists) if (l[i]) inter.push(l[i]);
@@ -237,6 +272,9 @@ export function mergePlaces(
     );
     ordered = [...mine, ...nearby, ...rest];
   }
+  // What the query itself places (on that street, at that address) first.
+  if (sure.length)
+    ordered = [...mine, ...sure, ...ordered.filter((p) => !mine.includes(p))];
   const out = [];
   for (const p of ordered) {
     const dup = out.some(
@@ -368,6 +406,116 @@ async function crossingPlaces(parsed, { proxyClient, roads, near, signal }) {
   }
 }
 
+/** Six gas stations, three of them Shell: the street tells them apart. */
+async function withStreets(list, { roads, near, signal }) {
+  if (!list.length || !roads?.pois) return list;
+  const lines = await roads(near, 3, signal).catch(() => []);
+  return list.map((p) =>
+    String(p.id).startsWith('tile:')
+      ? { ...p, detail: streetOf(p, lines) || p.detail }
+      : p,
+  );
+}
+
+const NO_LOCAL = Object.freeze({ list: [], sure: [] });
+
+/** Recent destinations whose name is the one being typed. */
+function recentMatches(recents, q, max = 2) {
+  return (recents?.list?.() ?? [])
+    .filter((r) => nameFit(q, r.name) >= 0.95)
+    .slice(0, max)
+    .map((r) => ({
+      id: `recent:${r.id}`,
+      name: r.name,
+      detail: r.detail ?? '',
+      lat: r.lat,
+      lon: r.lon,
+      kind: 'recent',
+    }));
+}
+
+/**
+ * "Eisenhower Medical Center Rancho Mirage": the place's whole name was said,
+ * and what else was said is where it is.
+ */
+function saidFit(q, p) {
+  const said = placeTokens(q);
+  const name = placeTokens(p.name);
+  if (!name.length || !name.every((t) => said.includes(t))) return 0;
+  const where = placeTokens(p.detail);
+  return said.every((t) => name.includes(t) || where.includes(t)) ? 1 : 0;
+}
+
+/** "Home Depot, Indio, CA": the name fits and the place is in that town. */
+function townFit(ask, p) {
+  if (!ask.town) return 0;
+  const town = ask.town.split(',')[0];
+  return textScore(town, '', p.detail ?? '') >= 0.65 ? nameFit(ask.name, p.name) : 0;
+}
+
+async function askNominatim(proxyClient, q, near, limit, signal) {
+  try {
+    const json = await proxyClient.getJson('nominatim', '/search', {
+      params: nominatimAddressParams(q, near, limit),
+      signal,
+    });
+    return nominatimPlaces(json, { names: true });
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return [];
+  }
+}
+
+/**
+ * Places of the asked name in the map's tiles: `list` round the user, `sure`
+ * the ones the rest of the question pins down (on that street, in that town,
+ * at that address). Never throws.
+ */
+async function localPlaces(ask, { proxyClient, roads, near, limit, signal, typing }) {
+  const names = (at, ring, a = ask) =>
+    findLocalNames({ roads, ask: a, near: at, ring, limit, signal }).catch(() => ({
+      list: [],
+      onRoad: false,
+    }));
+  const round = await names(near, typing ? LOCAL_RING.typing : LOCAL_RING.asked);
+  if (round.onRoad) return { list: [], sure: round.list };
+  if (typing || (!ask.address && !ask.town)) return { list: round.list, sure: [] };
+  try {
+    if (ask.address) {
+      const [at] = await lookupAddress(proxyClient, ask.address, {
+        near,
+        signal,
+        settleMs: 0,
+      });
+      if (!at) return { list: round.list, sure: [] };
+      const there = (await names(at, 1, { name: ask.name })).list.find(
+        (p) => haversineM(p.lat, p.lon, at.lat, at.lon) < 600,
+      );
+      const place = there ?? { ...at, id: `at:${at.id}`, kind: 'address' };
+      return {
+        list: [],
+        sure: [{ ...place, name: there?.name ?? ask.name, detail: ask.address }],
+      };
+    }
+    const towns = (await askNominatim(proxyClient, ask.town, near, 5, signal)).filter(
+      (p) => /city|town|village|hamlet|suburb|municipality|administrative/.test(p.kind),
+    );
+    const town = towns.sort(
+      (a, b) =>
+        haversineM(near.lat, near.lon, a.lat, a.lon) -
+        haversineM(near.lat, near.lon, b.lat, b.lon),
+    )[0];
+    if (!town) return { list: round.list, sure: [] };
+    const inTown = (await names(town, 2, { name: ask.name })).list.map((p) => ({
+      ...p,
+      detail: [p.detail, town.name].filter(Boolean).join(', '),
+    }));
+    return inTown.length ? { list: [], sure: inTown } : { list: round.list, sure: [] };
+  } catch {
+    return { list: round.list, sure: [] };
+  }
+}
+
 /**
  * The search the navigator runs. Offline places answer even with no proxy;
  * Photon and TomTom (when keyed) are asked together, and one failing does not
@@ -377,9 +525,12 @@ async function crossingPlaces(parsed, { proxyClient, roads, near, signal }) {
  * @param {string} query
  * @param {{ near?: {lat:number, lon:number}|null, limit?: number, tomtom?: boolean,
  *   signal?: AbortSignal, places?: object|null, recents?: object|null,
- *   roads?: Function|null }} [opts]
+ *   roads?: Function|null, typing?: boolean }} [opts]
  *   places: the saved places store; recents: the recent destinations;
- *   roads: the road line loader for intersections (../search/roadTiles.js)
+ *   roads: the map tiles' roads and places (../search/roadTiles.js)
+ *   typing: half typed, not asked for yet: a quick answer, and only from
+ *   services that allow type-ahead
+ * Each result's `fit` (0..1) is how well its name is the one asked for.
  */
 export async function searchDestinations(
   proxyClient,
@@ -392,6 +543,7 @@ export async function searchDestinations(
     places = null,
     recents = null,
     roads = null,
+    typing = false,
   } = {},
 ) {
   const raw = text(query, SEARCH_QUERY_MAX);
@@ -404,14 +556,18 @@ export async function searchDestinations(
   if (q.toLowerCase() === SAVED_QUERY)
     return savedShortlist({ places, recents, near: here, savedMax: limit });
   places?.refresh?.();
-  const mine = (places?.search?.(q, 3) ?? []).map(savedPlace);
+  const mine = [
+    ...(places?.search?.(q, 3) ?? []).map(savedPlace),
+    ...recentMatches(recents, q),
+  ].map((p) => ({ ...p, fit: nameFit(q, p.name) }));
   const found = searchPlaces(q, { limit: 3 });
   const offline = offlinePlaces(found).map((p, i) => ({ ...p, exact: found[i].exact }));
   if (!proxyClient || q.length < 3) return mergePlaces(offline, [], limit, { mine });
   const asks = [];
   // A house number first: the address geocoders too (Census in the US, else
   // Nominatim around the user); Photon often has the street but not the number.
-  if (parseAddress(q)) asks.push(lookupAddress(proxyClient, q, { near: here, signal }));
+  if (parseAddress(q) && !typing)
+    asks.push(lookupAddress(proxyClient, q, { near: here, signal }));
   if (tomtom) {
     const r = tomtomSearchRequest(q, near, limit);
     asks.push(
@@ -428,11 +584,22 @@ export async function searchDestinations(
   // A kind of place: the nearest of that kind, beside the name search (which
   // stays the answer when the lookup fails or finds nothing).
   const kind = here ? nearbyKind(q) : null;
+  // Two streets: where they cross near the user, beside the place search.
+  const inter = here ? parseIntersection(q) : null;
+  // By name, in the map's own tiles: close by, quick, and there when a
+  // geocoder is not. With a street, a town or an address said, that decides.
+  const ask = parseAsk(q);
+  const local =
+    here && !kind && !inter?.strong && !parseAddress(q)
+      ? withTimeout(
+          localPlaces(ask, { proxyClient, roads, near: here, limit, signal, typing }),
+          LOCAL_TIMEOUT_MS,
+          NO_LOCAL,
+        )
+      : Promise.resolve(NO_LOCAL);
   const nearbyAsk = kind
     ? findNearby({ proxyClient, roads, kind, near: here, limit, signal })
     : Promise.resolve([]);
-  // Two streets: where they cross near the user, beside the place search.
-  const inter = here ? parseIntersection(q) : null;
   const crossing = inter
     ? withTimeout(
         crossingPlaces(inter, { proxyClient, roads, near: here, signal }),
@@ -442,24 +609,98 @@ export async function searchDestinations(
     : Promise.resolve([]);
   const all = settleSoFar(asks);
   const crossings = await crossing;
-  const nearby = await nearbyAsk;
-  // A clear intersection that was found does not wait long for a slow place
-  // search (Photon answering 502 after 15 s, Oct 2026): what came is enough.
-  const settled =
-    inter?.strong && crossings.length
-      ? ((await withTimeout(all.done, CROSSING_GRACE_MS, null)) ?? all.now())
-      : await all.done;
+  const nearby = await withStreets(await nearbyAsk, { roads, near: here, signal });
+  const round = await local;
+  const close =
+    round.sure.length ||
+    round.list.some((p) => p.fit >= 0.95) ||
+    nearby.length >= NEARBY_ENOUGH;
+  // What is in hand decides how long the slower services are waited for: a
+  // clear crossing or a match close by is most of an answer (Photon has
+  // answered 502 after 15 s, and reset connections after 5).
+  const strong = inter?.strong && crossings.length;
+  const patience = strong
+    ? CROSSING_GRACE_MS
+    : typing
+      ? close
+        ? LOCAL_GRACE_MS.typing
+        : TYPING_MAX_MS
+      : close
+        ? LOCAL_GRACE_MS.asked
+        : GEOCODER_SLOW_MS;
+  let settled = await withTimeout(all.done, patience, null);
+  // Slow or down with nothing close in hand: the other geocoder too, once
+  // the question is complete (its policy forbids type-ahead).
+  let second = [];
+  const answered = () =>
+    all.now().some((s) => s.status === 'fulfilled' && s.value.length);
+  if (!typing && here && !strong && !close && !nearby.length && !answered()) {
+    second = await withTimeout(
+      askNominatim(proxyClient, q, here, limit, signal),
+      LOCAL_TIMEOUT_MS,
+      [],
+    );
+    if (!second.length) settled ??= await all.done;
+  }
+  settled ??= all.now();
   if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
   const lists = settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
   const failure = settled.find((s) => s.status === 'rejected')?.reason;
-  const merged = mergePlaces(offline, lists, limit, {
-    query: q,
-    near: here,
-    mine,
-    crossings,
-    strongCross: Boolean(inter?.strong),
-    nearby,
-  });
+  const number = parseAddress(q)?.number;
+  const fitOf = (p) =>
+    p.fit ??
+    (number && p.number === number
+      ? 1
+      : Math.max(nameFit(q, p.name), saidFit(q, p), townFit(ask, p)));
+  if (second.length) lists.push(second);
+  // The geocoders know a place's address, the tiles only its street.
+  const known = lists.flat();
+  lists.push(
+    round.list.filter(
+      (p) =>
+        !known.some(
+          (o) =>
+            haversineM(o.lat, o.lon, p.lat, p.lon) < SAME_PLACE_M &&
+            norm(o.name) === norm(p.name),
+        ),
+    ),
+  );
+  const farM = (p) => (here ? haversineM(here.lat, here.lon, p.lat, p.lon) : 0);
+  const haveClose =
+    here &&
+    [...lists.flat(), ...round.sure].some((p) => fitOf(p) >= 0.75 && farM(p) < CLOSE_M);
+  const exactClose =
+    here &&
+    [...lists.flat(), ...round.sure].some((p) => fitOf(p) >= 0.95 && farM(p) < CLOSE_M);
+  // With the place itself close by: no namesakes across the world, no places
+  // that share a word with it, no bus stop named after it.
+  const wantsStop = /\b(?:bus|stop|station)\b/i.test(q);
+  const useful = (p) =>
+    !haveClose ||
+    ((farM(p) < FAR_M || kindBonus(p.kind) > 0) &&
+      (!exactClose || fitOf(p) >= 0.5) &&
+      (wantsStop || !/bus_stop|platform|stop_position/.test(p.kind ?? '')));
+  const merged = mergePlaces(
+    // Half a word is no city's name yet: "cos" is not Costa Mesa.
+    (haveClose ? offline.filter((p) => p.exact || farM(p) < FAR_M) : offline).map(
+      (p) => ({
+        ...p,
+        fit: p.exact ? 1 : nameFit(q, p.name),
+      }),
+    ),
+    lists.map((l) => l.filter(useful).map((p) => ({ ...p, fit: fitOf(p) }))),
+    limit,
+    {
+      query: q,
+      near: here,
+      mine,
+      crossings: crossings.map((p) => ({ ...p, fit: inter?.strong ? 1 : 0.9 })),
+      strongCross: Boolean(inter?.strong),
+      // A kind of place (gas, coffee) is always a choice.
+      nearby: nearby.map((p) => ({ ...p, fit: 0.5 })),
+      sure: round.sure.map((p) => ({ ...p, fit: 1 })),
+    },
+  );
   if (!merged.length && failure && !lists.some((l) => l.length)) throw failure;
   return merged;
 }

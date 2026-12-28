@@ -29,8 +29,7 @@ export function placeTokens(s) {
   return foldRoutes(foldStreet(s));
 }
 
-const has = (list, t, prefix) =>
-  list.some((x) => x === t || (prefix && t.length >= 2 && x.startsWith(t)));
+const has = (list, t, prefix) => list.some((x) => x === t || (prefix && x.startsWith(t)));
 
 /**
  * 0..1: 1 the name is the query; 0.95 the name starts with it (whole words,
@@ -45,20 +44,44 @@ export function textScore(query, name, detail = '') {
   const n = placeTokens(name);
   const all = [...n, ...placeTokens(detail)];
   const last = q.length - 1;
+  // The last word may be half typed: two letters of it, or one after another word.
+  const half = (i) => i === last && (q[i].length >= 2 || q.length > 1);
   if (n.length === q.length && n.every((t, i) => t === q[i])) return 1;
   if (
     n.length >= q.length &&
-    q.every((t, i) => t === n[i] || (i === last && t.length >= 2 && n[i].startsWith(t)))
+    q.every((t, i) => t === n[i] || (half(i) && n[i].startsWith(t)))
   )
     return 0.95;
-  const inName = q.filter((t, i) => has(n, t, i === last)).length;
-  const inAll = q.filter((t, i) => has(all, t, i === last)).length;
+  const inName = q.filter((t, i) => has(n, t, half(i))).length;
+  const inAll = q.filter((t, i) => has(all, t, half(i))).length;
   const numbers = q.filter((t) => /^\d/.test(t));
   const numberMissing = numbers.some((t) => !all.includes(t));
   if (!numberMissing && inName === q.length) return 0.75;
   if (!numberMissing && inAll === q.length) return 0.65;
   return (0.5 * inAll) / q.length;
 }
+
+const noThe = (s) => String(s ?? '').replace(/^\s*the\s+(?=\S)/i, '');
+/** "john f kennedy memorial" with "jfk" asked for: "jfk memorial". */
+function withInitials(query, name) {
+  const n = placeTokens(name);
+  for (const t of placeTokens(query)) {
+    if (!/^[a-z]{3,5}$/.test(t) || n.includes(t)) continue;
+    for (let i = 0; i + t.length <= n.length; i += 1)
+      if ([...t].every((c, k) => n[i + k][0] === c)) {
+        n.splice(i, t.length, t);
+        break;
+      }
+  }
+  return n.join(' ');
+}
+/**
+ * How well a place's name fits the one asked for: textScore, whatever "the"
+ * either side leads with ("Home Depot", "The Home Depot") and with initials
+ * read ("JFK Memorial Hospital").
+ */
+export const nameFit = (query, name, detail = '') =>
+  textScore(noThe(query), withInitials(query, noThe(name)), detail);
 
 const R = 6371;
 /** Great-circle distance in km. */

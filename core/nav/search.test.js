@@ -22,6 +22,7 @@ const fixture = (name) =>
   JSON.parse(fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
 
 const PLACE_KEYS = ['detail', 'id', 'kind', 'lat', 'lon', 'name'];
+const FOUND_KEYS = ['detail', 'fit', 'id', 'kind', 'lat', 'lon', 'name'];
 
 test('Photon (real answer) -> Places with a name and where it is', () => {
   const places = photonPlaces(fixture('photon-ferry-building.json'));
@@ -208,7 +209,7 @@ test('"46211 Jackson street" near Indio finds the address in Indio first', async
   assert.equal(out[0].detail, 'Indio, CA 92201');
   assert.equal(near(out[0], { lat: 33.7131, lon: -116.2164 }, 0.2), true);
   for (const p of out.slice(1)) assert.equal(near(p, INDIO, 30), true); // the local streets
-  for (const p of out) assert.deepEqual(Object.keys(p).sort(), PLACE_KEYS);
+  for (const p of out) assert.deepEqual(Object.keys(p).sort(), FOUND_KEYS);
   // Photon biased to the user, the region once, Census with the state; no Nominatim.
   assert.deepEqual(client.asked.map((a) => a.feed).sort(), [
     'census-geocoder',
@@ -383,7 +384,7 @@ test('"Highway 111 and Golf Center pkway" near Indio: the crossing first, in Ind
   assert.equal(out[0].detail, 'Indio, California');
   assert.equal(out[0].kind, 'intersection');
   assert.equal(near(out[0], { lat: 33.7149, lon: -116.2103 }, 0.05), true);
-  for (const p of out) assert.deepEqual(Object.keys(p).sort(), PLACE_KEYS);
+  for (const p of out) assert.deepEqual(Object.keys(p).sort(), FOUND_KEYS);
   // The town of the crossing: one precise reverse question (four decimals).
   const rev = asked.find((a) => a.feed === 'photon-reverse');
   assert.equal(rev.params.lat, '33.7149');
@@ -522,4 +523,76 @@ test('a kind of place asked out loud: the nearest of that kind first, filler dro
     asked.some((a) => a[0] === 'overpass'),
     false,
   );
+});
+
+// The map tiles' own places and roads, as roadTiles.js decodes them.
+const M = 1 / 111_195;
+const tilesOf = (pois, lines = []) => {
+  const roads = async () => lines;
+  roads.pois = async () =>
+    pois.map((p) => ({ cls: '', sub: 'supermarket', ...p, lat: p.lat, lon: p.lon }));
+  return roads;
+};
+const downClient = (asked = []) => ({
+  getJson: async (feed) => {
+    asked.push(feed);
+    throw new Error('ECONNRESET');
+  },
+});
+
+test('a store by name is found with every geocoder down, each with its street', async () => {
+  const road = (name, lat) => ({
+    names: [name],
+    ref: '',
+    network: '',
+    cls: 'primary',
+    coords: [
+      [lat, INDIO.lon - 0.05],
+      [lat, INDIO.lon + 0.05],
+    ],
+  });
+  const a = { name: 'Walmart Supercenter', lat: INDIO.lat + 2000 * M, lon: INDIO.lon };
+  const b = { ...a, lat: INDIO.lat - 5000 * M };
+  const pharmacy = { ...a, name: 'Walmart Pharmacy', lat: a.lat + 50 * M };
+  const roads = tilesOf(
+    [b, a, pharmacy],
+    [road('Avenue 42', a.lat + 40 * M), road('Main Street', b.lat)],
+  );
+  const asked = [];
+  const out = await searchDestinations(downClient(asked), 'walmart', {
+    near: INDIO,
+    roads,
+  });
+  assert.deepEqual(
+    out.map((p) => [p.name, p.detail]),
+    [
+      ['Walmart Supercenter', 'Avenue 42'],
+      ['Walmart Supercenter', 'Main Street'],
+    ],
+  );
+  // Said with its street: that one alone is certain.
+  const on = await searchDestinations(downClient(), 'Walmart on Main Street', {
+    near: INDIO,
+    roads,
+  });
+  assert.equal(on[0].detail, 'Main Street');
+  assert.equal(on.length, 1);
+});
+
+test('half typed: the tiles answer, and Nominatim is never asked', async () => {
+  const asked = [];
+  const out = await searchDestinations(downClient(asked), 'wal', {
+    near: INDIO,
+    roads: tilesOf([{ name: 'Walgreens', lat: INDIO.lat + 900 * M, lon: INDIO.lon }]),
+    typing: true,
+  });
+  assert.equal(out[0].name, 'Walgreens');
+  assert.ok(!asked.includes('nominatim'));
+  // Asked for in full and nowhere close: the second geocoder too.
+  asked.length = 0;
+  await searchDestinations(downClient(asked), 'acrisure arena', {
+    near: INDIO,
+    roads: tilesOf([]),
+  }).catch(() => {});
+  assert.ok(asked.includes('nominatim'));
 });
