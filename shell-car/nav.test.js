@@ -13,7 +13,9 @@ import {
   navPayload,
   navZoom,
   pointAlong,
+  fasterPayload,
   routesPayload,
+  speedLimit,
   searchPayload,
 } from './nav.js';
 import { MANEUVER_ICONS, maneuverSvg } from './maneuvers.js';
@@ -240,6 +242,39 @@ test('search and route payloads are bounded and carry display distances', () => 
   assert.equal(r.routes.length, 3);
   assert.equal(r.routes[0].geometry, undefined);
   assert.deepEqual(r.routes[2].distance, { value: 3, unit: 'km_p1' });
+});
+
+test('the route list counts the lights, marks the quickest and says what knows the traffic', () => {
+  const r = routesPayload([
+    { id: 'a', provider: 'valhalla', distanceM: 1, durationS: 1200, signalDelayS: 84 },
+    { id: 'b', provider: 'valhalla', distanceM: 1, durationS: 1300, signalDelayS: 170 },
+    { id: 'c', provider: 'tomtom', distanceM: 1, durationS: 1300, usesHighway: true },
+  ]).routes;
+  assert.deepEqual(
+    r.map((x) => [x.durationS, x.fastest, x.extraMin, x.live, x.highway]),
+    [
+      [1284, true, 0, false, false],
+      [1470, false, 4, false, false],
+      [1300, false, 1, true, true],
+    ],
+  );
+  assert.deepEqual(routesPayload([]).routes, []);
+});
+
+test('a quicker way is offered with what it saves, and taken back', () => {
+  assert.deepEqual(fasterPayload({ route: { summary: 'I-10' }, savesS: 301.4 }), {
+    savesS: 301,
+    summary: 'I-10',
+  });
+  assert.deepEqual(fasterPayload(null), { savesS: 0 });
+});
+
+test('the speed limit reads like the sign, and red means clearly over', () => {
+  assert.deepEqual(speedLimit(56, 15, 'imperial'), { value: 35, over: false });
+  assert.equal(speedLimit(56, 17.4, 'imperial').over, true); // 39 mph
+  assert.deepEqual(speedLimit(50, 14.4), { value: 50, over: false }); // 52 km/h
+  assert.equal(speedLimit(50, null).over, false);
+  assert.equal(speedLimit(null, 10), null);
 });
 
 function navState(over = {}) {

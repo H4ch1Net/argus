@@ -430,11 +430,10 @@ class RoutePreviewScreen(
         val via = if (r.summary.isNotEmpty()) carContext.getString(R.string.car_route_via, r.summary.uppercase(Locale.ROOT)) else ""
         detailLine(r.distance, via)?.let { row.addText(it) }
         val notes = SpannableStringBuilder()
-        val more = ((r.extraS + 30) / 60).toInt()
-        if (r.extraS == 0L) {
+        if (r.fastest) {
             notes.append(carContext.getString(R.string.car_route_fastest))
-        } else if (more >= 1) {
-            notes.append(carContext.getString(R.string.car_route_more, more))
+        } else if (r.extraMin >= 1) {
+            notes.append(carContext.getString(R.string.car_route_more, r.extraMin))
         }
         val trafficMin = (r.trafficDelayS / 60).toInt()
         if (trafficMin >= 1) {

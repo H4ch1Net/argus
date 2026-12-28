@@ -30,6 +30,10 @@ const SAME_SHARE = 0.94;
 /** Travel time plus the expected signal wait: what routes are ranked by. */
 export const routeCost = (r) => (r?.durationS ?? 0) + (r?.signalDelayS ?? 0);
 
+/** How many minutes longer than another route, as the two times read when rounded. */
+export const minutesMore = (r, best) =>
+  Math.round(routeCost(r) / 60) - Math.round(routeCost(best) / 60);
+
 /** The proxy request that surveys a route's line, or null (too long for it). */
 export function surveyRequest(route) {
   const line = route?.geometry;

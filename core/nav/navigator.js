@@ -615,9 +615,11 @@ export function createNavigator({
       take(f.route);
       return f.route;
     },
-    /** Not now: nothing more is offered until the next look. */
+    /** Not now: no other offer for a while (three looks' time). */
     dismissFaster() {
-      if (state.faster) set({ faster: undefined });
+      if (!state.faster) return;
+      fasterAt = now() + 2 * FASTER_EVERY_MS;
+      set({ faster: undefined });
     },
 
     get state() {

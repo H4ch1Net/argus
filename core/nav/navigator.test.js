@@ -470,6 +470,16 @@ test('live traffic: a clearly quicker way ahead is offered, and taken when asked
   for (let i = 0; i < 4; i += 1) await flush();
   assert.ok(nav.state.faster?.savesS > 600, String(nav.state.faster?.savesS));
   assert.equal(nav.state.route, route, 'offered, not taken');
+  // KEEP: quiet for three looks' time, then it may be offered again.
+  nav.dismissFaster();
+  const look = async (after) => {
+    t += after;
+    nav.update({ ...at, t });
+    for (let i = 0; i < 4; i += 1) await flush();
+    return Boolean(nav.state.faster);
+  };
+  assert.equal(await look(FASTER_EVERY_MS), false);
+  assert.equal(await look(2 * FASTER_EVERY_MS), true);
   const taken = nav.takeFaster();
   assert.equal(nav.state.route, taken);
   assert.equal(nav.state.faster, undefined);

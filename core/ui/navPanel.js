@@ -12,7 +12,7 @@ import {
   routeFacts,
 } from '../nav/format.js';
 import { createDriveSim } from '../nav/simulate.js';
-import { routeCost } from '../nav/compare.js';
+import { minutesMore } from '../nav/compare.js';
 import { haversineM } from '../nav/geo.js';
 import { savedShortlist } from '../nav/search.js';
 import { greatCircleM, initialBearingDeg } from '../draw/geometry.js';
@@ -779,7 +779,7 @@ export function createNavPanel({
 
   function routeRow(r, i, selected, best) {
     const f = routeFacts(r, { now: now(), units: units() });
-    const moreMin = Math.round((routeCost(r) - routeCost(best)) / 60);
+    const moreMin = minutesMore(r, best);
     const letter = String.fromCharCode(65 + i);
     return h(
       'button.ct-row.ct-nav__route',
@@ -800,7 +800,7 @@ export function createNavPanel({
           h('b', {}, f.duration),
           h('span.ct-muted', {}, ` ${f.distance}`),
           r === best
-            ? h('span.ct-tag', {}, 'FASTEST')
+            ? h('span.ct-tag.ct-nav__fastest', {}, 'FASTEST')
             : moreMin > 0
               ? h('span.ct-muted', {}, ` +${moreMin} MIN`)
               : null,

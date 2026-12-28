@@ -7,7 +7,7 @@
 // route, what lies ahead of it). Angles in degrees clockwise from north,
 // distances in metres, durations in seconds, times in epoch milliseconds.
 
-import { routeCost } from '../core/nav/compare.js';
+import { minutesMore, routeCost } from '../core/nav/compare.js';
 import { bearingDeg, clamp, distanceM, formatDistance } from './model.js';
 
 // ------------------------------------------------------------- maneuvers
@@ -263,7 +263,7 @@ export function searchPayload(places, here, units = 'metric', max = 8) {
  */
 export function routesPayload(routes, units = 'metric', reqId = null) {
   const list = (routes || []).slice(0, 3);
-  const best = Math.min(...list.map(routeCost));
+  const best = list.reduce((a, r) => (a && routeCost(a) <= routeCost(r) ? a : r), null);
   return {
     reqId,
     routes: list.map((r) => ({
@@ -274,7 +274,8 @@ export function routesPayload(routes, units = 'metric', reqId = null) {
       distance: carDistance(r.distanceM, units),
       // Door to door: the drive and the expected wait at its traffic lights.
       durationS: num(routeCost(r)),
-      extraS: Math.round(routeCost(r) - best),
+      fastest: r === best,
+      extraMin: minutesMore(r, best),
       // TomTom's times carry live traffic; the other routers know none.
       live: r.provider === 'tomtom',
       highway: Boolean(r.usesHighway),

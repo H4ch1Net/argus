@@ -175,8 +175,9 @@ data class CarRoute(
     val trafficDelayS: Long,
     val signals: Int,
     val avoidHighways: Boolean,
-    /** How much longer than the quickest route of the list, in seconds. */
-    val extraS: Long,
+    /** The quickest of the list, and how many minutes longer the others take. */
+    val fastest: Boolean,
+    val extraMin: Int,
     /** The time counts live traffic. */
     val live: Boolean,
     /** Some of it is a highway (none may exist without, whatever was asked). */
@@ -196,7 +197,8 @@ data class CarRoute(
                 trafficDelayS = (o.num("trafficDelayS") ?: 0.0).roundToLong().coerceAtLeast(0),
                 signals = (o.num("signals") ?: 0.0).toInt().coerceAtLeast(0),
                 avoidHighways = o.optBoolean("avoidHighways", false),
-                extraS = (o.num("extraS") ?: 0.0).roundToLong().coerceAtLeast(0),
+                fastest = o.optBoolean("fastest", false),
+                extraMin = (o.num("extraMin") ?: 0.0).toInt().coerceAtLeast(0),
                 live = o.optBoolean("live", false),
                 highway = o.optBoolean("highway", false),
             )
