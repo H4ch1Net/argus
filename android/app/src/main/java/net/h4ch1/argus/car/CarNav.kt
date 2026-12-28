@@ -427,11 +427,11 @@ class CarNav(
 
     // ------------------------------------------------------------- search
 
-    fun search(query: String, done: (SearchResult) -> Unit) {
+    fun search(query: String, typing: Boolean = false, done: (SearchResult) -> Unit) {
         seq += 1
         val id = "s$seq"
         searches[id] = done
-        if (!renderer.search(query, id)) {
+        if (!renderer.search(query, id, typing)) {
             searches.remove(id)
             done(SearchResult(emptyList(), OFFLINE))
             return
@@ -677,6 +677,8 @@ class CarNav(
                 if (o.optBoolean("avoidHighways", false)) prefs.carAvoidHighways = true
                 screens.popToRoot()
                 screens.push(SearchScreen(carContext, this, o.str("query", 200), places, voiceAnswer = true))
+                // More than one place fits: the driver is asked which.
+                if (message.isNotEmpty()) toast(message)
             }
             "action" -> {
                 if (o.optBoolean("stop", false)) stop()

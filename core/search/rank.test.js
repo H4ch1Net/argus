@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import {
   placeTokens,
   textScore,
+  nameFit,
   distanceKm,
   distancePenalty,
   kindBonus,
@@ -48,6 +49,14 @@ test('text score: exact, starts with, all words, partial; a missing house number
   assert.ok(street < 0.5, String(street));
   assert.equal(textScore('46211 jackson street', '46211 Jackson St', 'Indio, CA'), 1);
   assert.equal(textScore('', 'Anything'), 0);
+});
+
+test('name fit: "the", initials, apostrophes and a word begun do not matter', () => {
+  assert.equal(nameFit('home depot', 'The Home Depot'), 1);
+  assert.equal(nameFit('JFK Memorial Hospital', 'John F. Kennedy Memorial Hospital'), 1);
+  assert.equal(nameFit('mcdonalds', 'McDonald\u2019s'), 1);
+  assert.equal(nameFit('home d', 'The Home Depot'), 0.95);
+  assert.ok(nameFit('jackalope ranch', 'Jackalope Street') < 0.5);
 });
 
 test('distance: square-root cost to 0.3 at the local radius, flat beyond it', () => {

@@ -61,7 +61,10 @@ private fun problemText(error: String?, avoidHighways: Boolean): Int = when (err
  * through the same search channel), then the recent destinations; typing
  * (or voice, when the car allows no keyboard) searches after a short pause,
  * near the vehicle, through the car page's navigator. Each row: the place,
- * its distance, and where it is. A tap previews routes. NEARBY, first in the
+ * its distance, and where it is. A tap previews routes. While the driver
+ * types, only the list ever changes: the text, the keyboard and the spinner
+ * belong to the host, and a template that touches them makes it build the
+ * search box again, empty, in the middle of a word. NEARBY, first in the
  * list, has gas, charging, parking and food without typing. Opened by Gemini or
  * Google Assistant ("find coffee nearby", or a far "navigate to"), it starts
  * with what was asked and the places found, the list in view.
@@ -74,12 +77,17 @@ class SearchScreen(
     voiceAnswer: Boolean = false,
 ) : Screen(carContext) {
     private val main = Handler(Looper.getMainLooper())
+
+    // What the box says each time the screen is shown (opened, or back from a
+    // preview: the host builds it then); never changed while it is up.
+    private var openedWith = initialQuery.trim().take(MAX_QUERY)
     private var query = ""
     private var results: List<CarPlace> = emptyList()
     private var error: String? = null
     private var searching = false
     private var asked = 0 // the latest search; older answers are dropped
-    private val runSearch = Runnable { search() }
+    private var submitted = initialQuery.isNotBlank() // asked for, not half typed
+    private val runSearch = Runnable { search(typing = true) }
 
     // HOME, WORK, SAVED and the page's recent destinations, asked each time
     // the screen shows (a place saved on the phone meanwhile is there).
@@ -94,7 +102,7 @@ class SearchScreen(
 
     init {
         if (fromVoice) {
-            query = initialQuery.trim().take(MAX_QUERY)
+            query = openedWith
             results = initialResults
         }
     }
@@ -103,6 +111,7 @@ class SearchScreen(
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 savedRetried = false
+                openedWith = query
                 // Opened with something to look for (NEARBY): look at once.
                 if (searchAtStart) {
                     searchAtStart = false
@@ -139,7 +148,7 @@ class SearchScreen(
                 return@search
             }
             saved = r.places
-            if (query.length < MIN_CHARS) invalidate()
+            if (!showsResults()) invalidate()
         }
     }
 
@@ -151,14 +160,20 @@ class SearchScreen(
 
     private val callback = object : SearchTemplate.SearchCallback {
         override fun onSearchTextChanged(searchText: String) {
-            query = searchText.trim().take(MAX_QUERY)
+            val now = searchText.trim().take(MAX_QUERY)
+            // The host may repeat the text when it shows a new list: no news.
+            if (now == query) return
+            val wasTyped = showsResults()
+            query = now
             main.removeCallbacks(runSearch)
+            submitted = false
             if (query.length < MIN_CHARS) {
                 asked += 1
                 results = emptyList()
                 error = null
                 searching = false
-                invalidate()
+                // The first letters: the list on screen is still the right one.
+                if (wasTyped) invalidate()
                 return
             }
             main.postDelayed(runSearch, TYPING_PAUSE_MS)
@@ -167,17 +182,22 @@ class SearchScreen(
         override fun onSearchSubmitted(searchText: String) {
             query = searchText.trim().take(MAX_QUERY)
             main.removeCallbacks(runSearch)
+            submitted = true
             search()
         }
     }
 
-    private fun search() {
+    // Results, or the list from before typing (HOME, saved, recent).
+    private fun showsResults() = query.length >= MIN_CHARS || (submitted && query.isNotEmpty())
+
+    private fun search(typing: Boolean = false) {
         if (query.isEmpty()) return
         asked += 1
         val mine = asked
         searching = true
-        invalidate()
-        nav.search(query) { r ->
+        // While typing, the last list stays up until the next one is in.
+        if (!typing) invalidate()
+        nav.search(query, typing) { r ->
             if (mine != asked) return@search
             searching = false
             results = r.places
@@ -187,17 +207,16 @@ class SearchScreen(
     }
 
     override fun onGetTemplate(): Template {
-        val typed = query.length >= MIN_CHARS
+        val typed = showsResults()
         val places = if (typed) results else beforeTyping()
         val b = SearchTemplate.Builder(callback)
             .setHeaderAction(Action.BACK)
             .setSearchHint(carContext.getString(R.string.car_search_hint))
             // There is always something to tap (NEARBY, HOME, the recent
-            // places): the keyboard waits for a tap on the bar.
-            .setShowKeyboardByDefault(!fromVoice && typed)
-        if (query.isNotEmpty()) b.setInitialSearchText(query)
-        // The first answer pending: the host's spinner (a list may not be set).
-        if (typed && searching && results.isEmpty()) return b.setLoading(true).build()
+            // places): the keyboard waits for a tap on the bar. This and the
+            // text stay the same for as long as the screen is up.
+            .setShowKeyboardByDefault(false)
+        if (openedWith.isNotEmpty()) b.setInitialSearchText(openedWith)
         val limit = carContext.listLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST, FALLBACK_ROWS, MAX_ROWS)
         val list = ItemList.Builder()
         // Before typing: the kinds of place a driver looks for, one press away.
@@ -227,6 +246,7 @@ class SearchScreen(
         if (typed && places.isEmpty()) {
             val msg = when {
                 searching -> R.string.car_searching
+                error == "NO POSITION" -> R.string.car_no_position
                 error == CarNav.OFFLINE || error == "NAVIGATION OFFLINE" || error == "STARTING" -> R.string.car_nav_offline
                 else -> R.string.car_no_results
             }
@@ -236,9 +256,9 @@ class SearchScreen(
     }
 
     private companion object {
-        const val MIN_CHARS = 2
+        const val MIN_CHARS = 3
         const val MAX_QUERY = 200
-        const val TYPING_PAUSE_MS = 300L
+        const val TYPING_PAUSE_MS = 500L
         const val FALLBACK_ROWS = 6
         const val MAX_ROWS = 8
         const val SAVED_RETRY_MS = 2_500L

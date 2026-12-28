@@ -20,11 +20,20 @@
 // destinations are places, never people.
 
 import { formatClock, formatNavDistance, formatNavDuration } from './format.js';
+import { haversineM } from './geo.js';
+import { kindBonus, nameFit } from '../search/rank.js';
 
 /** A request's text is cut at this length (a destination, never a document). */
 export const GEO_QUERY_MAX = 200;
-/** A voice "navigate to" starts at once when the best match is this close. */
+/** A voice "navigate to" starts by itself only for a match this close. */
 export const AUTO_START_M = 80_000;
+/** The same name this close is the same place (a store and its entrance). */
+const SAME_M = 300;
+const TOWN_M = 30_000;
+/** Past this a namesake is on another trip altogether. */
+const ACROSS_M = 1_500_000;
+/** Said over a list the driver has to pick from. */
+export const PICK_MESSAGE = 'WHICH ONE?';
 
 const COORDS =
   /^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*(?:\(([\s\S]*)\))?\s*$/;
@@ -137,37 +146,74 @@ export function parseGeoIntent(uri, kind = 'navigate') {
 export const pointName = (p) =>
   `${Number(p.lat).toFixed(4)}, ${Number(p.lon).toFixed(4)}`;
 
-/** A name as said: lower case, letters and digits, no leading "the". */
-const sameName = (s) =>
-  String(s ?? '')
-    .toLowerCase()
-    .replace(/['’]/g, '')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
-    .replace(/^the /, '');
+const OWN = new Set(['home', 'work', 'saved']);
+/** How well a result is the place asked for, 0..1 (search.js gives `fit`). */
+const fitOf = (p, query) => (Number.isFinite(p.fit) ? p.fit : nameFit(query, p.name));
+const isTown = (p) => kindBonus(p.kind) > 0;
+/** Two places, not one listed twice (a town's centre differs by a few km). */
+const apart = (p, q) =>
+  haversineM(p.lat, p.lon, q.lat, q.lon) > (isTown(p) && isTown(q) ? TOWN_M : SAME_M);
+
+/**
+ * The one place a request can only mean, or null when the driver has to say.
+ * It has to carry the name asked for in full (or be a place of their own, or
+ * the very address) and have no namesake: a second Starbucks, however much
+ * farther, is a choice, and so is a nearer place whose name begins the same
+ * ("College of the Desert - Indio Campus"). A town is not mistaken for a
+ * street named after it.
+ * `at`: where the assistant said it is; the match standing there is meant.
+ */
+export function onlyMatch(query, results, { at = null } = {}) {
+  const top = results[0];
+  if (!top) return null;
+  if (OWN.has(top.kind) && nameFit(query, top.name) === 1) return top;
+  const fits = results.filter((p) => fitOf(p, query) >= 0.95);
+  if (at) return fits.find((p) => !apart(p, at)) ?? null;
+  const exact = fits.filter((p) => fitOf(p, query) === 1);
+  const one = exact[0] ?? fits[0];
+  if (!one) return null;
+  const nearer = (p) => !(p.distanceM > one.distanceM);
+  // Mecca, 20 km away, and Mecca in Saudi Arabia: one of them can be driven to.
+  const drivable = (p) => !(p.distanceM > ACROSS_M && !(one.distanceM > ACROSS_M));
+  const rivals = exact.length ? [...exact, ...fits.filter(nearer)] : fits;
+  if (rivals.some((p) => drivable(p) && apart(p, one) && (isTown(p) || !isTown(one))))
+    return null;
+  return one;
+}
 
 /**
  * What to do with a navigate or search request once its search (if any) has
  * answered. `results` are search payload places ({ name, lat, lon,
- * distanceM?, ... }, best first).
+ * distanceM?, fit?, ... }, best first).
  *
  *   { kind: 'route', place, autoStart, note? }   a route preview (autoStart: drive it)
- *   { kind: 'list', query, results }             the driver picks one
+ *   { kind: 'list', query, results, message? }   the driver picks one
  *   { kind: 'message', message }                 nothing to go to
  *
- * A voice "navigate to" starts at once when there is one match, or the best
- * one is within AUTO_START_M, or one with exactly the name asked for is
- * (Google's "navigation starts"); otherwise the matches are listed
- * (Google's "the user is asked to choose"). "Directions
- * to" and "add a stop" show the route without starting it (Argus has no
- * stops: the route goes to the stop alone, and the preview says so).
+ * A voice "navigate to" starts driving only when the request can mean one
+ * place (onlyMatch) within AUTO_START_M; anything else is a list to pick from, the best first
+ * (Google's "the user is asked to choose"). "Directions to" and "add a stop"
+ * show that one place's route without starting it (Argus has no stops: the
+ * route goes to the stop alone, and the preview says so). A point the
+ * assistant chose is taken, unless `results` holds places of its name nearer
+ * the driver: then it leads the list.
  */
 export function planGeoIntent(req, results = []) {
   if (!req || req.kind === 'action')
     return { kind: 'message', message: 'NOT A DESTINATION' };
   const note =
     req.intent === 'add_a_stop' ? 'NO STOPS IN ARGUS: ROUTE TO IT ALONE' : null;
+  const extra = note ? { note } : {};
   const drive = req.kind === 'navigate' && req.intent === 'navigation';
+  const found = (results || []).filter(
+    (p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lon),
+  );
+  const list = (places) => ({
+    kind: 'list',
+    query: req.query || req.dest?.name || '',
+    results: places,
+    ...(req.kind === 'navigate' && places.length > 1 ? { message: PICK_MESSAGE } : {}),
+  });
   if (req.dest) {
     const place = {
       id: `pin:${req.dest.lat.toFixed(5)},${req.dest.lon.toFixed(5)}`,
@@ -177,29 +223,28 @@ export function planGeoIntent(req, results = []) {
       lat: req.dest.lat,
       lon: req.dest.lon,
     };
-    return { kind: 'route', place, autoStart: drive, ...(note ? { note } : {}) };
+    if (drive && req.dest.name) {
+      const same = found.filter((p) => fitOf(p, req.dest.name) >= 0.95);
+      const it = same.find((p) => !apart(p, place));
+      const nearer = same.filter(
+        (p) => apart(p, place) && p.distanceM < (it?.distanceM ?? 0),
+      );
+      if (nearer.length)
+        return list([it, ...same.filter((p) => p !== it && apart(p, place))]);
+    }
+    return { kind: 'route', place, autoStart: drive, ...extra };
   }
-  const found = (results || []).filter(
-    (p) => Number.isFinite(p?.lat) && Number.isFinite(p?.lon),
-  );
   if (!found.length)
     return {
       kind: 'message',
       message: `NO PLACES FOUND: ${req.query.toUpperCase()}`.slice(0, 120),
     };
-  if (req.kind === 'search') return { kind: 'list', query: req.query, results: found };
-  const top = found[0];
-  const isClose = (p) => !Number.isFinite(p.distanceM) || p.distanceM <= AUTO_START_M;
-  if (drive && (found.length === 1 || isClose(top)))
-    return { kind: 'route', place: top, autoStart: true };
-  // The best match far away, but one with exactly the name asked for close
-  // by ("Home Depot": The Home Depot 3 km away, not a Home Depot Power Center
-  // 100 km off): that one.
-  const said = sameName(req.query);
-  const named = found.find((p) => isClose(p) && sameName(p.name) === said);
-  if (drive && named) return { kind: 'route', place: named, autoStart: true };
-  if (drive) return { kind: 'list', query: req.query, results: found };
-  return { kind: 'route', place: top, autoStart: false, ...(note ? { note } : {}) };
+  if (req.kind === 'search') return list(found);
+  const one = onlyMatch(req.query, found, { at: req.near });
+  if (!one) return list(found);
+  // Hours away: shown first, one press from driving.
+  const far = one.distanceM > AUTO_START_M;
+  return { kind: 'route', place: one, autoStart: drive && !far, ...extra };
 }
 
 /**

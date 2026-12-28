@@ -143,7 +143,7 @@ export function nominatimAddressParams(query, near = null, limit = 5) {
 const text = (v, max = 100) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 /** Nominatim jsonv2 (with addressdetails) -> Places: "number street", then where. */
-export function nominatimPlaces(json) {
+export function nominatimPlaces(json, { names = false } = {}) {
   const out = [];
   for (const r of Array.isArray(json) ? json : []) {
     const lat = Number(r?.lat);
@@ -162,9 +162,12 @@ export function nominatimPlaces(json) {
     const lead = /^\d+[a-z]?$/i.test(parts[0] ?? '')
       ? parts.slice(0, 2).join(' ')
       : parts[0];
-    const name = street || text(r.name) || lead;
+    // `names`: a place was asked for by name, its street is where it is.
+    const own = names ? text(r.name) : '';
+    const name = own || street || text(r.name) || lead;
     if (!name) continue;
     const where = [
+      own && own !== street ? street : '',
       a.city ?? a.town ?? a.village ?? a.hamlet ?? a.suburb,
       a.state,
       a.postcode,

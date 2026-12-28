@@ -100,6 +100,7 @@ import './shell.css';
 // move, a third of the frames a phone spends on them.
 const CAR_ANIMATION_FPS = 8;
 const FIX_STALE_MS = 5000;
+const SEARCH_FIX_MS = 4000; // a search waits this long for a first position
 const GEO_FALLBACK_MS = 6000; // no fix pushed by the app: use the WebView's own
 const SYNTHETIC_POINTER = 4242;
 const MPH_PER_MPS = 2.236936;
@@ -165,8 +166,10 @@ export async function mountShell(root, bootOpts = {}) {
     setIconSize: (pct) => (ctl ? ctl.setIconSize(pct) : (early.iconSize = pct)),
     setInsets: (...a) => (ctl ? ctl.setInsets(...a) : (early.insets = a)),
     setView: (mode) => (ctl ? ctl.setView(mode) : (early.view = mode)),
-    search: (query, reqId) =>
-      ctl ? ctl.search(query, reqId) : notReady('searchResults', String(reqId ?? '')),
+    search: (query, reqId, typing) =>
+      ctl
+        ? ctl.search(query, reqId, typing)
+        : notReady('searchResults', String(reqId ?? '')),
     preview: (place, opts) => (ctl ? ctl.preview(place, opts) : notReady('routes', opts)),
     replan: (opts) => (ctl ? ctl.replan(opts) : notReady('routes', opts)),
     selectRoute: (id) => ctl?.selectRoute(id),
@@ -1073,6 +1076,21 @@ export async function mountShell(root, bootOpts = {}) {
     return null;
   }
 
+  /**
+   * Where to search near: the position now, else the last one known (kept a
+   * week on the device), else a short wait for the first. Without any,
+   * "walmart" would be the best Walmart in the world.
+   */
+  async function searchCentre(waitMs = SEARCH_FIX_MS) {
+    const last = () => {
+      const p = currentPosition() ?? shellApp?.selfPosition?.lastKnown?.();
+      return Number.isFinite(p?.lat) && Number.isFinite(p?.lon)
+        ? { lat: p.lat, lon: p.lon }
+        : null;
+    };
+    return last() ?? ((await waitFor(() => Boolean(last()), waitMs)) ? last() : null);
+  }
+
   function setNavigator(next) {
     if (next === nav) return;
     navUnsub?.();
@@ -1081,7 +1099,8 @@ export async function mountShell(root, bootOpts = {}) {
     if (typeof nav?.subscribe === 'function') navUnsub = nav.subscribe(onNavState);
   }
 
-  async function search(query, reqId) {
+  let typed = null; // the half-typed search under way
+  async function search(query, reqId, typing = false) {
     const id = String(reqId ?? '');
     const q = String(query ?? '')
       .trim()
@@ -1090,11 +1109,25 @@ export async function mountShell(root, bootOpts = {}) {
     if (!q) return reply({ results: [] });
     if (!(await waitFor(() => nav, STARTING_MS)))
       return reply({ results: [], error: 'NAVIGATION OFFLINE' });
-    const here = currentPosition();
+    const here = q === '@saved' ? currentPosition() : await searchCentre();
+    // Half a word and no idea where: nothing worth showing.
+    if (!here && typing) return reply({ results: [], error: 'NO POSITION' });
+    // The next letters make the last ones' search pointless.
+    if (q !== '@saved') {
+      typed?.abort();
+      typed = typing ? new AbortController() : null;
+    }
+    const signal = typing ? typed?.signal : undefined;
     try {
-      const places = await nav.search(q, { near: here ?? undefined, limit: 8 });
+      const places = await nav.search(q, {
+        near: here ?? undefined,
+        limit: 8,
+        typing: Boolean(typing),
+        signal,
+      });
       reply(searchPayload(places, here, units));
     } catch (err) {
+      if (signal?.aborted) return reply({ results: [], error: 'SUPERSEDED' });
       log('warn', 'SEARCH FAILED', err);
       reply({ results: [], error: 'SEARCH FAILED' });
     }
@@ -1297,6 +1330,7 @@ export async function mountShell(root, bootOpts = {}) {
   // or puts the answer on the screen. A newer request drops an older one.
   let voiceSeq = 0;
   const VOICE_WAIT_MS = 15_000;
+  const NAMESAKE_WAIT_MS = 2500;
 
   async function voice(kind, uri, reqId) {
     const id = String(reqId ?? '').slice(0, 40);
@@ -1308,13 +1342,28 @@ export async function mountShell(root, bootOpts = {}) {
     if (req.kind === 'action') return reply(voiceAction(req.act));
     // Started by the request itself, the navigator and the first position
     // may still be on their way.
-    await waitFor(() => nav && (req.dest || currentPosition()), VOICE_WAIT_MS);
+    await waitFor(() => nav, VOICE_WAIT_MS);
     if (mine !== voiceSeq) return;
     if (!nav)
       return reply({ kind: 'message', message: 'MAP STARTING. ASK AGAIN IN A MOMENT.' });
     const avoid = req.avoid.highways ? { avoidHighways: true } : {};
-    if (req.dest) return reply({ ...planGeoIntent(req), ...avoid });
-    const here = currentPosition();
+    const here = await searchCentre(req.dest ? 0 : VOICE_WAIT_MS);
+    if (mine !== voiceSeq) return;
+    // A named point: looked up only to see whether nearer places carry the
+    // same name, so it never holds the drive back for long.
+    if (req.dest) {
+      const { name } = req.dest;
+      const same =
+        name && here && req.kind === 'navigate'
+          ? await Promise.race([
+              nav.search(name, { near: here, limit: 8 }).catch(() => []),
+              new Promise((r) => setTimeout(() => r([]), NAMESAKE_WAIT_MS)),
+            ])
+          : [];
+      if (mine !== voiceSeq) return;
+      const { results } = searchPayload(same, here, units);
+      return reply({ ...planGeoIntent(req, results), ...avoid });
+    }
     let places;
     try {
       places = await nav.search(req.query, {

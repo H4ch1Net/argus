@@ -89,6 +89,8 @@ export function words(s) {
       .replace(/[̀-ͯ]/g, '')
       // "U.S. 99" -> "us 99", "N.E." -> "ne" (an abbreviation's dots).
       .replace(/\b([a-z])\.(?=[a-z]\.)/g, '$1')
+      // "McDonald's" is "mcdonalds" (as typed, and as an assistant writes it).
+      .replace(/(?<=[a-z])['\u2019`](?=[a-z])/g, '')
       .split(/[^a-z0-9]+/)
       .filter(Boolean)
   );

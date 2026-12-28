@@ -245,8 +245,8 @@ class CarMapRenderer(
 
     // Navigation (CarNav). Each returns false when the page cannot take it yet.
 
-    fun search(query: String, reqId: String): Boolean =
-        js("search(${JSONObject.quote(query.take(200))},${JSONObject.quote(reqId)})")
+    fun search(query: String, reqId: String, typing: Boolean): Boolean =
+        js("search(${JSONObject.quote(query.take(200))},${JSONObject.quote(reqId)},$typing)")
 
     fun preview(placeJson: String, optsJson: String): Boolean =
         js("preview(${JSONObject.quote(placeJson)},${JSONObject.quote(optsJson)})")
