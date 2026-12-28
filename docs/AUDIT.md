@@ -1230,3 +1230,38 @@ The owner: "When give gemini assistant a voice command to take me somewhere it s
 Code: `core/search/localNames.js`, `core/nav/search.js`, `core/nav/geoIntent.js` (`onlyMatch`), `SearchScreen.kt`. The phone's WHERE TO uses the same search.
 
 Checked with live data round Indio, through the car page's own bridge: "cos", "starb" and "walm" answer in about 0.6 s with places in town; spoken requests in 0.2 to 2.2 s. Only the car can confirm that the box now keeps its text, and which words Gemini really sends: the host's code is not public.
+
+## Phase R: round 15, the fastest route, smooth swiping, phone to car
+
+The owner: "Can you make sure it always chooses the fastest route (not sure if theres a way you can take into account traffic lights and traffic) and make sure it works with avoid highways/freeways ... when swiping to move the map on android auto it lags a bit, movement isnt smooth ... the android auto menus are too tedious, like the layers ... sync the phone app with android auto, so i could set the destination on the phone and android auto app gets it."
+
+### Routes
+
+| Cause                                                                                                                                                                           | Fix                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One router's own order was used. OSRM called two ways from Coachella to La Quinta a tie (17.3 min) that differ by two minutes on one clock; Valhalla lists by cost, not by time | OSRM and Valhalla are both asked, and every candidate is timed on one clock with its traffic lights (Valhalla `trace_attributes`, under a second), then ranked            |
+| The lights were counted through Overpass, which was mostly down, and the car waited 250 ms for them and never ranked again                                                      | The lights come with the timing; a late count ranks the list again and moves the selection unless the driver chose                                                        |
+| Avoid highways only discouraged them: 2 of 3 routes from Indio to LAX still used one                                                                                            | `exclude_highways`: none does. A route that has no way round one says so                                                                                                  |
+| No live traffic without a key                                                                                                                                                   | Still true: only TomTom gives it for free, with a key. With it, a quicker way is looked for every 4 minutes and offered from 2 minutes and 8 % saved. The card says which |
+
+Live: Coachella to La Quinta 21.4, 24.1 and 24.6 min (8, 11 and 14 lights) in 1.6 s; Indio to Palm Springs without highways takes the 60.6 min way with 40 lights over one that drives faster but has 67 (63.3 min). Beyond 190 km a route is not surveyed (no lights, no limits).
+
+### Swiping
+
+Android Auto hands drags over in uneven steps at about half the display's rate, and each was drawn as it came. `shell-car/glide.js` spreads them over the frames and rolls on after a flick. Measured with a steady finger and such steps:
+
+|                       | Before      | After       |
+| --------------------- | ----------- | ----------- |
+| Speed error per frame | 101 %       | 11 %        |
+| Frames standing still | 18 of 46    | 0           |
+| Frames a second       | 43          | 61          |
+| A flick rolls on for  | about 0.3 s | about 1.4 s |
+
+### The car's screens
+
+- LAYERS is a panel beside the live map (`MapWithContentTemplate`, car API 7; `MapTemplate`, 5 and 6; the full list before): on first, then most used. It was three screens deep.
+- HIDE / SHOW: every layer in one press.
+- The posted speed limit on a route, from OpenStreetMap; the speed goes red when clearly over.
+- `CarLink.kt` and `core/nav/carLink.js`: the phone app and the car run in one process, so a destination goes straight over, or waits for the next drive; the phone shows the car's destination, arrival and END.
+
+Checked in the harness with live routers: preview, drive, limit, replan, reroute, and the phone's card against a stand-in for the app. The Kotlin compiles in CI. Only the owner's car can confirm: the panel (which car API level it reports), the feel of a swipe, the faster route alert, and the phone to car hand-over.

@@ -12,6 +12,7 @@ import {
   routeFacts,
 } from '../nav/format.js';
 import { createDriveSim } from '../nav/simulate.js';
+import { minutesMore } from '../nav/compare.js';
 import { haversineM } from '../nav/geo.js';
 import { savedShortlist } from '../nav/search.js';
 import { greatCircleM, initialBearingDeg } from '../draw/geometry.js';
@@ -111,6 +112,7 @@ async function copyText(s) {
  *   to a point (null: an OpenStreetMap link); onSaved: a place was saved.
  *   countCameras: (route) => Promise<{ cameras, alpr, partial }>, the mapped
  *   cameras beside a route (the CAMERAS button).
+ *   car: the link to the car screen (core/nav/carLink.js), in the Android app.
  */
 export function createNavPanel({
   nav,
@@ -134,6 +136,7 @@ export function createNavPanel({
   shareLink = null,
   onSaved = null,
   countCameras = null,
+  car = null,
 }) {
   const near0 = () => near?.() ?? null;
   const units = () => settings?.get?.('units') ?? 'metric';
@@ -639,10 +642,16 @@ export function createNavPanel({
   const credit = h('div.ct-nav__credit');
   const goBtn = btn(
     'GO',
-    () => go(false),
+    () => (goesToCar() ? toCar() : go(false)),
     'Start turn-by-turn from your location',
     '.ct-btn--ok.ct-nav__go',
   );
+  const carBtn = btn(
+    'TO CAR',
+    () => toCar(),
+    'Send this destination to the car screen (Android Auto)',
+  );
+  const trafficNote = h('div.ct-nav__note', { hidden: true });
   const simBtn = btn('SIM', () => go(true), 'Simulate the drive along this route');
   const flyBtn = btn(
     'FLY',
@@ -715,8 +724,9 @@ export function createNavPanel({
     optsRow,
     status,
     routeList,
+    trafficNote,
     warn,
-    h('div.ct-seg.ct-nav__actions', {}, goBtn, simBtn, flyBtn, camBtn),
+    h('div.ct-seg.ct-nav__actions', {}, goBtn, carBtn, simBtn, flyBtn, camBtn),
     credit,
   );
 
@@ -767,8 +777,9 @@ export function createNavPanel({
     camBtn.textContent = 'CAMERAS';
   }
 
-  function routeRow(r, i, selected) {
+  function routeRow(r, i, selected, best) {
     const f = routeFacts(r, { now: now(), units: units() });
+    const moreMin = minutesMore(r, best);
     const letter = String.fromCharCode(65 + i);
     return h(
       'button.ct-row.ct-nav__route',
@@ -788,6 +799,11 @@ export function createNavPanel({
           {},
           h('b', {}, f.duration),
           h('span.ct-muted', {}, ` ${f.distance}`),
+          r === best
+            ? h('span.ct-tag.ct-nav__fastest', {}, 'FASTEST')
+            : moreMin > 0
+              ? h('span.ct-muted', {}, ` +${moreMin} MIN`)
+              : null,
           f.delay ? h('span.ct-nav__delay', {}, ` ${f.delay} TRAFFIC`) : null,
         ),
         h('span.ct-nav__via', {}, f.via ? `VIA ${f.via}` : ''),
@@ -837,7 +853,17 @@ export function createNavPanel({
     avoidSwitch.el.hidden = opts.mode !== 'drive';
     routeList.innerHTML = '';
     const routes = s.status === 'previewing' ? (s.routes ?? []) : [];
-    routes.forEach((r, i) => routeList.appendChild(routeRow(r, i, r === s.route)));
+    const best = routes[0];
+    routes.forEach((r, i) => routeList.appendChild(routeRow(r, i, r === s.route, best)));
+    // Which clock the times are on: with no TomTom key nothing knows the traffic.
+    const blind =
+      routes.length > 0 &&
+      opts.mode === 'drive' &&
+      !routes.some((r) => r.provider === 'tomtom');
+    trafficNote.hidden = !blind;
+    trafficNote.textContent = nav.traffic
+      ? 'TIMES WITHOUT LIVE TRAFFIC'
+      : 'NO LIVE TRAFFIC: ADD A FREE TOMTOM KEY IN SETUP';
     if (s.status === 'planning') setStatus('ROUTING', 'busy');
     else if (s.status === 'idle' && s.error) setStatus(s.error, 'err');
     else setStatus('');
@@ -845,9 +871,13 @@ export function createNavPanel({
     warn.hidden = !w.length || s.status !== 'previewing';
     warn.textContent = w.join('  /  ');
     const ready = s.status === 'previewing' && Boolean(s.route);
-    goBtn.disabled = !ready || origin.kind !== 'me';
-    goBtn.title =
-      origin.kind === 'me'
+    const inCar = goesToCar();
+    goBtn.textContent = inCar ? 'GO IN CAR' : 'GO';
+    carBtn.hidden = !car?.available || inCar || opts.mode !== 'drive';
+    goBtn.disabled = !inCar && (!ready || origin.kind !== 'me');
+    goBtn.title = inCar
+      ? 'Drive there on the car screen (Android Auto)'
+      : origin.kind === 'me'
         ? 'Start turn-by-turn from your location'
         : 'GO follows your own position: set FROM to ME (or use SIM)';
     simBtn.disabled = !ready;
@@ -1060,6 +1090,72 @@ export function createNavPanel({
     sSim.hidden = !simulating;
   }
 
+  // ------------------------------------------------------------------ car
+  // Connected, GO on the phone drives on the car screen; not connected, TO
+  // CAR keeps the destination for the next drive.
+  const goesToCar = () => Boolean(car?.state.connected) && opts.mode === 'drive';
+  function toCar(place = dest) {
+    if (!place || !car) return;
+    const how = car.send(place, { avoidHighways: opts.avoidHighways });
+    const name = String(place.name ?? 'DROPPED PIN').toUpperCase();
+    notify?.({
+      title:
+        how === 'car'
+          ? 'SENT TO THE CAR'
+          : how === 'saved'
+            ? 'READY FOR THE CAR'
+            : 'CAR LINK REFUSED',
+      body: how === 'saved' ? `${name}: opens when Android Auto starts Argus` : name,
+      level: how ? 'low' : 'warn',
+      key: 'car-link',
+    });
+    if (how && place === dest) end();
+  }
+  const carName = h('b');
+  const carFacts = h('span');
+  const carStrip = h(
+    'div.ct-nav__strip.ct-panel',
+    { hidden: true },
+    h('div.ct-nav__facts', {}, h('span.ct-tag', {}, 'CAR'), carName, carFacts),
+    h(
+      'div.ct-nav__stripbtns',
+      {},
+      btn('END', () => car?.end(), 'End the route on the car screen'),
+    ),
+  );
+  function renderCar() {
+    const c = car?.state;
+    const busy = isDriving() || Boolean(dest);
+    const n = c?.nav;
+    carStrip.hidden = busy || !(n || c?.waiting);
+    if (carStrip.hidden) return;
+    carName.textContent = String(n ? n.name || 'ROUTE' : c.waiting).toUpperCase();
+    carFacts.textContent = !n
+      ? 'WAITS FOR THE CAR'
+      : n.status === 'arrived'
+        ? 'ARRIVED'
+        : [
+            n.eta ? `ETA ${formatClock(n.eta)}` : '',
+            n.distanceRemainingM === null
+              ? ''
+              : formatNavDistance(n.distanceRemainingM, units()),
+          ]
+            .filter(Boolean)
+            .join('  ');
+  }
+  let wasConnected = Boolean(car?.state.connected);
+  const unsubCar = car?.subscribe((c) => {
+    if (wasConnected !== c.connected) {
+      wasConnected = c.connected;
+      renderCard(nav.state);
+    }
+    renderCar();
+  });
+  const onSeen = () => {
+    if (!document.hidden) car?.refresh();
+  };
+  if (car?.available) document.addEventListener('visibilitychange', onSeen);
+
   function go(sim) {
     const r = nav.state.route;
     if (!r) return;
@@ -1098,6 +1194,7 @@ export function createNavPanel({
     input.value = '';
     clearBtn.hidden = true;
     card.hidden = true;
+    renderCar();
     changed();
   }
 
@@ -1107,6 +1204,7 @@ export function createNavPanel({
   const unsubscribe = nav.subscribe((s) => {
     renderCard(s);
     renderDriving(s);
+    renderCar();
     changed();
     if (s.status === 'previewing' && !etaTimer)
       etaTimer = setInterval(() => {
@@ -1231,6 +1329,13 @@ export function createNavPanel({
           closeCtx();
           routeHere(placeOfHere());
         }),
+        car?.available
+          ? ctxAction('TO CAR', 'Send this point to the car screen', () => {
+              const place = placeOfHere();
+              closeCtx();
+              toCar(place);
+            })
+          : null,
         ctxAction('FROM HERE', 'Start the route from this point', () => {
           closeCtx();
           setOrigin({ kind: 'point', lat: p.lat, lon: p.lon, name: here?.name || null });
@@ -1604,7 +1709,8 @@ export function createNavPanel({
   // strip at the bottom. Phone: the bar, results and banner at the top, the
   // preview card and the strip at the bottom in thumb reach.
   const top = h('div.ct-nav', { 'data-shell': shell }, bar, results, banner);
-  const bottom = h('div.ct-nav.ct-nav--bottom', { 'data-shell': shell }, strip);
+  const bottom = h('div.ct-nav.ct-nav--bottom', { 'data-shell': shell }, strip, carStrip);
+  renderCar();
   if (shell === 'mobile') bottom.prepend(card);
   else top.insertBefore(card, banner);
 
@@ -1669,6 +1775,8 @@ export function createNavPanel({
       document.removeEventListener('pointerdown', onDocDown, true);
       document.removeEventListener('keydown', onKey);
       unsubPlaces?.();
+      unsubCar?.();
+      document.removeEventListener('visibilitychange', onSeen);
       closeCtx();
       if (canvas) {
         canvas.removeEventListener('pointerdown', onDown);

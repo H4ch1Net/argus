@@ -2698,10 +2698,12 @@ async function setupScene(app, splash) {
     return p ? { ...p, name: tracking.labelFor(t) ?? 'TARGET' } : null;
   };
   if (app.shell === 'desktop' || app.shell === 'mobile') {
-    const [{ createNavPanel }, { encodeShareHash }] = await Promise.all([
-      import('./core/ui/navPanel.js'),
-      import('./core/share/state.js'),
-    ]);
+    const [{ createNavPanel }, { encodeShareHash }, { createCarLink }] =
+      await Promise.all([
+        import('./core/ui/navPanel.js'),
+        import('./core/share/state.js'),
+        import('./core/nav/carLink.js'),
+      ]);
     const cv = app.viewer.scene.canvas;
     navUi = createNavPanel({
       nav: app.nav,
@@ -2717,6 +2719,11 @@ async function setupScene(app, splash) {
       canvas: cv,
       pick: (pos) => sketchMod.windowToLatLon(app.viewer, pos),
       demo: !proxyClient,
+      // The car screen, in the Android app (destinations go to it).
+      car: createCarLink({
+        host: window.ArgusAndroid ?? null,
+        bridge: (window.argusHost ??= {}),
+      }),
       // On the phone the sheet makes way for the preview and the drive.
       onActive: () => {
         app.collapseSheet?.();

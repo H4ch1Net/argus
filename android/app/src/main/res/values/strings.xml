@@ -36,6 +36,11 @@
 
     <!-- Android Auto: short caps titles (Android Auto draws them in its own font). -->
     <string name="car_layers">LAYERS</string>
+    <string name="car_layers_all">ALL</string>
+    <string name="car_layers_off">OFF</string>
+    <string name="car_layers_hide">HIDE</string>
+    <string name="car_layers_show">SHOW</string>
+    <string name="car_layer_on">ON</string>
     <string name="car_view_auto">AUTO</string>
     <string name="car_view_2d">2D</string>
     <string name="car_view_north">NORTH</string>
@@ -105,6 +110,14 @@
     <string name="car_route_traffic">+%1$d MIN TRAFFIC</string>
     <string name="car_route_lights">%1$d LIGHTS</string>
     <string name="car_route_no_hwy">NO HIGHWAYS</string>
+    <string name="car_route_some_hwy">HIGHWAY UNAVOIDABLE</string>
+    <string name="car_route_fastest">FASTEST</string>
+    <string name="car_route_more">+%1$d MIN</string>
+    <string name="car_route_live">LIVE TRAFFIC</string>
+    <string name="car_faster">FASTER ROUTE: SAVES %1$d MIN</string>
+    <string name="car_faster_take">SWITCH</string>
+    <string name="car_faster_keep">KEEP</string>
+    <string name="car_from_phone">FROM YOUR PHONE: %1$s</string>
 
     <!-- Settings: the car's VEHICLE strip (shell-car/vehicle.js) -->
     <string name="settings_vehicle">VEHICLE</string>

@@ -26,12 +26,14 @@ import {
 import {
   createNavGate,
   drivingSideFor,
+  fasterPayload,
   indexRoute,
   locateOnRoute,
   navPayload,
   navZoom,
   routesPayload,
   searchPayload,
+  speedLimit,
 } from './nav.js';
 import {
   createParkedTracker,
@@ -40,6 +42,7 @@ import {
   vehicleView,
 } from './vehicle.js';
 import { createFollowView } from './follow.js';
+import { createGlide } from './glide.js';
 import { createMotion } from './motion.js';
 import { createPerf } from './perf.js';
 import { createRouteView } from './routeView.js';
@@ -49,6 +52,7 @@ import { createSharedLayers } from '../core/share/session.js';
 import { decodeShareHash } from '../core/share/state.js';
 import { ICON_SIZES } from '../core/ui/iconPrefs.js';
 import { SETTINGS_KEY } from '../core/settings/store.js';
+import { limitAt } from '../core/nav/compare.js';
 import { answerGeoAction, parseGeoIntent, planGeoIntent } from '../core/nav/geoIntent.js';
 
 /** The layer keys in a share hash ('#v=1&layers=...'), [] without any. */
@@ -152,6 +156,7 @@ export async function mountShell(root, bootOpts = {}) {
   const early = {};
   window.argusCar = {
     pan: (...a) => ctl?.pan(...a),
+    fling: (...a) => ctl?.fling(...a),
     zoom: (...a) => ctl?.zoom(...a),
     tap: (...a) => ctl?.tap(...a),
     recenter: () => ctl?.recenter(),
@@ -173,6 +178,8 @@ export async function mountShell(root, bootOpts = {}) {
     preview: (place, opts) => (ctl ? ctl.preview(place, opts) : notReady('routes', opts)),
     replan: (opts) => (ctl ? ctl.replan(opts) : notReady('routes', opts)),
     selectRoute: (id) => ctl?.selectRoute(id),
+    takeFaster: () => ctl?.takeFaster(),
+    dismissFaster: () => ctl?.dismissFaster(),
     navigate: (routeId) => ctl?.navigate(routeId),
     stopNav: () => ctl?.stopNav(),
     setCarInfo: (json) => (ctl ? ctl.setCarInfo(json) : (early.carInfo = json)),
@@ -244,6 +251,14 @@ export async function mountShell(root, bootOpts = {}) {
   const speedValue = h('span.car-speedo__value', {}, '--');
   const speedUnit = h('span.car-speedo__unit', {}, units === 'imperial' ? 'MPH' : 'KM/H');
   const speedo = h('div.car-speedo', { role: 'status' }, speedValue, speedUnit);
+  // The posted limit, from OpenStreetMap, where the route knows it.
+  const limitValue = h('span.car-limit__value', {}, '');
+  const limitSign = h(
+    'div.car-limit',
+    { hidden: true },
+    h('span.car-limit__label', {}, 'LIMIT'),
+    limitValue,
+  );
   const readout = h('div.car-readout', { hidden: true });
   // The road being driven, beside the speed.
   const roadChip = h('div.car-road', { hidden: true });
@@ -251,7 +266,7 @@ export async function mountShell(root, bootOpts = {}) {
     'div.car-bottomleft',
     {},
     readout,
-    h('div.car-bottomrow', {}, speedo, roadChip),
+    h('div.car-bottomrow', {}, speedo, limitSign, roadChip),
   );
   const notify = h('div.car-notify');
   // The own-position marker: the icon chosen in SETTINGS (core/ui/selfIcons.js),
@@ -311,7 +326,7 @@ export async function mountShell(root, bootOpts = {}) {
 
   function setFollowing(on, opts) {
     if (on) {
-      cancelAnimationFrame(panRaf);
+      glide.stop();
       cam.cancelFlight();
       follow.follow(opts);
     } else if (follow.on) {
@@ -351,26 +366,44 @@ export async function mountShell(root, bootOpts = {}) {
     scene.requestRender();
   }
 
-  let panRaf = 0;
-  function pan(dx, dy, ms = 0) {
-    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
-    touchedAt = performance.now() + Math.max(0, ms || 0);
-    perf.input();
+  // A drag, a flick and a pinch, evened out (glide.js) and applied in the very
+  // frame that is drawn: preUpdate comes before every one of them.
+  const glide = createGlide();
+  let pinchAt = null;
+  scene.preUpdate.addEventListener(() => {
+    if (!glide.active) return;
+    if (follow.on) {
+      glide.stop(); // RECENTER, or following again: the camera is taken
+      return;
+    }
+    const now = performance.now();
+    const { dx, dy, zoom: by } = glide.step(now);
+    if (dx || dy) panBy(dx, dy);
+    if (by !== 1 && pinchAt) zoomBy(by, pinchAt.x, pinchAt.y);
+    touchedAt = now;
+    scene.requestRender();
+  });
+
+  /** The map is the driver's: a drag or a flick is under way. */
+  function takeMap() {
+    touchedAt = performance.now();
     if (follow.on) setFollowing(false);
     else cam.cancelFlight();
-    cancelAnimationFrame(panRaf);
-    if (!(ms > 0)) return panBy(dx, dy);
-    // A fling: glide the distance out with an ease-out.
-    const start = performance.now();
-    let done = 0;
-    const step = (t) => {
-      const p = clamp((t - start) / ms, 0, 1);
-      const eased = 1 - (1 - p) ** 3;
-      panBy(dx * (eased - done), dy * (eased - done));
-      done = eased;
-      if (p < 1) panRaf = requestAnimationFrame(step);
-    };
-    panRaf = requestAnimationFrame(step);
+    scene.requestRender();
+  }
+
+  function pan(dx, dy) {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    perf.input();
+    takeMap();
+    glide.drag(dx, dy, performance.now());
+  }
+
+  /** The finger left the screen at this speed, CSS px a second. */
+  function fling(vx, vy) {
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) return;
+    takeMap();
+    glide.fling(vx, vy);
   }
 
   const toward = new Cesium.Cartesian3();
@@ -388,7 +421,12 @@ export async function mountShell(root, bootOpts = {}) {
       return;
     }
     cam.cancelFlight();
-    if (pinch) return zoomBy(factor, x, y);
+    if (pinch) {
+      pinchAt = { x, y };
+      glide.pinch(factor, performance.now());
+      scene.requestRender();
+      return;
+    }
     const c = middle();
     glideZoom(factor, c.x, c.y);
   }
@@ -438,6 +476,7 @@ export async function mountShell(root, bootOpts = {}) {
       vehicleWidget.toggle();
       return;
     }
+    glide.stop(); // a finger on a rolling map holds it
     touchedAt = performance.now();
     const canvas = scene.canvas;
     const init = {
@@ -868,6 +907,13 @@ export async function mountShell(root, bootOpts = {}) {
     // No position for five seconds: say so where the unit was.
     put(speedUnit, located ? (units === 'imperial' ? 'MPH' : 'KM/H') : 'NO GPS');
     speedo.classList.toggle('is-stale', !located);
+    const limit =
+      speedoOn && located && drive?.at && navState?.status === 'navigating'
+        ? speedLimit(limitAt(drive.route, drive.at.along), speed, units)
+        : null;
+    limitSign.hidden = !limit;
+    if (limit) put(limitValue, String(limit.value));
+    speedo.classList.toggle('is-over', Boolean(limit?.over));
     refreshRoad();
     refreshVehicle();
   }
@@ -1155,15 +1201,18 @@ export async function mountShell(root, bootOpts = {}) {
         mode: 'drive',
         avoidHighways: Boolean(opts.avoidHighways),
         traffic: true,
-        // The routes at once; their traffic lights follow (below).
-        signalWaitMs: 250,
+        // The lights decide which is quickest: a moment for their count, and
+        // what comes later is ranked again (onNavState).
+        signalWaitMs: 2500,
       });
       if (seq !== previewSeq) return; // a newer request (or a stop) came first
       const list = (routes || []).filter((r) => r?.geometry?.length >= 2).slice(0, 3);
       if (!list.length) return reply({ reqId, routes: [], error: 'NO ROUTE' });
       showPreview(list, dest);
-      preview.sent = signalCounts(list);
-      preview.resend = () => reply(routesPayload(list, units, reqId));
+      preview.resend = () => {
+        preview.sent = ranking(preview.routes);
+        reply(routesPayload(preview.routes, units, reqId));
+      };
       preview.resend();
     } catch (err) {
       if (seq !== previewSeq) return;
@@ -1186,7 +1235,22 @@ export async function mountShell(root, bootOpts = {}) {
     }
   }
 
-  const signalCounts = (routes) => routes.map((r) => r.signals ?? '').join();
+  const ranking = (routes) => routes.map((r) => `${r.id}:${r.signals ?? ''}`).join();
+
+  // The routes' traffic lights were counted after the list was shown: the
+  // quickest may be another one now, so the list goes out again in its new
+  // order (the driver's own choice stays chosen).
+  function rerank(state) {
+    if (!preview?.resend || state?.status !== 'previewing') return;
+    const now = (state.routes ?? []).filter((r) => preview.routes.includes(r));
+    if (now.length !== preview.routes.length || ranking(now) === preview.sent) return;
+    preview.routes = now;
+    if (!preview.picked && preview.selectedId !== now[0].id) {
+      preview.selectedId = now[0].id;
+      routeView.showPreview(now, preview.selectedId, preview.dest);
+    }
+    preview.resend();
+  }
 
   function showPreview(routes, dest) {
     preview = { routes, selectedId: routes[0].id, dest };
@@ -1235,7 +1299,10 @@ export async function mountShell(root, bootOpts = {}) {
   function selectRoute(id) {
     if (!preview) return;
     const key = String(id);
-    if (!preview.routes.some((r) => r.id === key) || preview.selectedId === key) return;
+    if (!preview.routes.some((r) => r.id === key)) return;
+    if (preview.selectedId === key) return;
+    preview.picked = true;
+    nav?.select?.(key);
     preview.selectedId = key;
     routeView.showPreview(preview.routes, key, preview.dest);
   }
@@ -1282,11 +1349,8 @@ export async function mountShell(root, bootOpts = {}) {
   function onNavState(state) {
     navState = state;
     const status = state?.status ?? 'idle';
-    // The traffic lights of the routes in the list were counted meanwhile.
-    if (preview?.resend && signalCounts(preview.routes) !== preview.sent) {
-      preview.sent = signalCounts(preview.routes);
-      preview.resend();
-    }
+    rerank(state);
+    offerFaster(state);
     if (['navigating', 'rerouting', 'arrived'].includes(status) && state.route) {
       // A reroute brings a new route: draw it in place of the old one.
       if (!drive || drive.route.id !== state.route.id)
@@ -1302,6 +1366,16 @@ export async function mountShell(root, bootOpts = {}) {
       endDrive();
     }
     pushNav();
+  }
+
+  // Live traffic found a quicker way (core/nav/navigator.js): offered once on
+  // the car screen, taken only when the driver says so.
+  let offered = null;
+  function offerFaster(state) {
+    const f = state?.faster ?? null;
+    if (f?.route === offered) return;
+    offered = f?.route ?? null;
+    toHost('faster', JSON.stringify(fasterPayload(f)));
   }
 
   function stopNav() {
@@ -1423,6 +1497,7 @@ export async function mountShell(root, bootOpts = {}) {
   // ------------------------------------------------------------- control
   ctl = {
     pan,
+    fling,
     zoom,
     tap,
     recenter() {
@@ -1444,6 +1519,8 @@ export async function mountShell(root, bootOpts = {}) {
     preview: previewRoutes,
     replan: replanRoute,
     selectRoute,
+    takeFaster: () => nav?.takeFaster?.(),
+    dismissFaster: () => nav?.dismissFaster?.(),
     navigate: navigateTo,
     stopNav,
     setCarInfo,
@@ -1465,6 +1542,7 @@ export async function mountShell(root, bootOpts = {}) {
       vehicle: vehicleWidget.shown,
       vehicleOpen: vehicleWidget.open,
       vehicleInfo: vehicleInfoOn,
+      limit: limitSign.hidden ? null : limitValue.textContent,
       speedo: speedoOn ? speedValue.textContent + ' ' + speedUnit.textContent : null,
     }),
   };

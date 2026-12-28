@@ -36,6 +36,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import net.h4ch1.argus.car.CarLink
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
@@ -65,6 +66,7 @@ class MainActivity : Activity() {
 
     // A place from Gemini or Google Assistant, or a geo: link, waiting for the
     // page to take it ({"kind","uri"}; the page asks through takeGeoIntent).
+    private var unlinkCar: (() -> Unit)? = null
     private val pendingGeoIntent = AtomicReference<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -450,11 +452,22 @@ class MainActivity : Activity() {
         // Per-WebView pause only: pauseTimers() is process-wide and would also
         // freeze the Android Auto map.
         webView?.onResume()
+        // The car's state, while this page is in front to show it.
+        if (unlinkCar == null) {
+            unlinkCar = CarLink.observe(this) { state ->
+                webView?.evaluateJavascript(
+                    "window.argusHost&&window.argusHost.car&&window.argusHost.car(${JSONObject.quote(state)})",
+                    null,
+                )
+            }
+        }
         if (wantLocation) startNativeLocation(askPermission = false)
     }
 
     override fun onPause() {
         resumed = false
+        unlinkCar?.invoke()
+        unlinkCar = null
         // No GPS for the phone page in the background (the car map has its own feed).
         phoneLocation?.stop()
         webView?.onPause()
@@ -515,6 +528,21 @@ class MainActivity : Activity() {
         /** The place handed over by Gemini or a geo: link, once ({"kind","uri"}), or null. */
         @JavascriptInterface
         fun takeGeoIntent(): String? = pendingGeoIntent.getAndSet(null)
+
+        /**
+         * A destination for the car screen: {"place":{...},"avoidHighways":bool}.
+         * "car" (driving there now), "saved" (for the next drive) or null.
+         */
+        @JavascriptInterface
+        fun sendToCar(json: String?): String? = CarLink.send(this@MainActivity, json)
+
+        /** Whether a car session runs, and where it is driving (car/CarLink.kt). */
+        @JavascriptInterface
+        fun carState(): String = CarLink.state
+
+        /** End the car's route, or forget the destination waiting for it. */
+        @JavascriptInterface
+        fun endCarRoute() = CarLink.end(this@MainActivity)
 
         /**
          * The page needs a position (GEO, follow-me, navigation): push the

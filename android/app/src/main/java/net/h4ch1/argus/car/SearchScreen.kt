@@ -323,6 +323,7 @@ class RoutePreviewScreen(
     private var error: String? = null
     private var planning = false
     private var selected = 0
+    private var chosen = false // the driver picked one of the list
 
     // A voice "navigate to": the best route starts as soon as it is planned.
     private var startWhenReady = autoStart
@@ -345,9 +346,12 @@ class RoutePreviewScreen(
         planning = true
         error = null
         val filledIn = { again: List<CarRoute> ->
-            // The same routes, now with their traffic lights: the choice stays.
-            if (again.map { it.id } == routes.map { it.id }) {
+            // The same routes, now with their traffic lights, the quickest
+            // first: the driver's own choice stays chosen.
+            if (again.map { it.id }.toSet() == routes.map { it.id }.toSet()) {
+                val mine = if (chosen) routes.getOrNull(selected)?.id else null
                 routes = again
+                selected = again.indexOfFirst { it.id == mine }.coerceAtLeast(0)
                 invalidate()
             }
         }
@@ -356,6 +360,7 @@ class RoutePreviewScreen(
             routes = r.routes
             error = if (r.routes.isEmpty()) (r.error ?: CarNav.TIMEOUT) else null
             selected = 0
+            chosen = false
             if (startWhenReady && routes.isNotEmpty()) {
                 startWhenReady = false
                 go()
@@ -399,6 +404,7 @@ class RoutePreviewScreen(
         shown.forEach { list.addItem(routeRow(it)) }
         list.setSelectedIndex(selected.coerceIn(0, shown.size - 1))
         list.setOnSelectedListener { i ->
+            if (i != selected) chosen = true
             selected = i
             shown.getOrNull(i)?.let { nav.selectRoute(it.id) }
         }
@@ -424,13 +430,24 @@ class RoutePreviewScreen(
         val via = if (r.summary.isNotEmpty()) carContext.getString(R.string.car_route_via, r.summary.uppercase(Locale.ROOT)) else ""
         detailLine(r.distance, via)?.let { row.addText(it) }
         val notes = SpannableStringBuilder()
+        if (r.fastest) {
+            notes.append(carContext.getString(R.string.car_route_fastest))
+        } else if (r.extraMin >= 1) {
+            notes.append(carContext.getString(R.string.car_route_more, r.extraMin))
+        }
         val trafficMin = (r.trafficDelayS / 60).toInt()
         if (trafficMin >= 1) {
+            if (notes.isNotEmpty()) notes.append(" · ")
+            val from = notes.length
             notes.append(carContext.getString(R.string.car_route_traffic, trafficMin))
             if (trafficMin >= HEAVY_TRAFFIC_MIN) {
                 // ctOS: red for what needs attention.
-                notes.setSpan(ForegroundCarColorSpan.create(CarColor.RED), 0, notes.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
+                notes.setSpan(ForegroundCarColorSpan.create(CarColor.RED), from, notes.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
             }
+        }
+        if (r.live && trafficMin < 1) {
+            if (notes.isNotEmpty()) notes.append(" · ")
+            notes.append(carContext.getString(R.string.car_route_live))
         }
         if (r.signals > 0) {
             if (notes.isNotEmpty()) notes.append(" · ")
@@ -438,7 +455,7 @@ class RoutePreviewScreen(
         }
         if (r.avoidHighways) {
             if (notes.isNotEmpty()) notes.append(" · ")
-            notes.append(carContext.getString(R.string.car_route_no_hwy))
+            notes.append(carContext.getString(if (r.highway) R.string.car_route_some_hwy else R.string.car_route_no_hwy))
         }
         if (notes.isNotEmpty()) row.addText(notes)
         return row.build()

@@ -157,12 +157,26 @@ permissions, asked once).
   it is. Tap one. A kind of place ("gas", "coffee", "parking", "EV
   charging", "pharmacy") lists the nearest of that kind, from the map's own
   OpenStreetMap data.
-- **Route preview:** up to three routes, fastest first, each with its time,
-  distance, the roads it takes, its traffic delay and the traffic lights on
-  it (the routes show at once, the lights a moment later); the map shows them
-  (the selected one in white). **Avoid hwy** plans
-  again without highways and freeways, and stays as you set it. **Navigate**
-  starts the route.
+- **Route preview:** up to three routes, the fastest first and marked
+  **FASTEST**, the others with the minutes they add; each with its distance,
+  the roads it takes and its traffic lights. The time is door to door: the
+  drive plus the expected wait at the lights (about 12 s each). Two routers
+  are asked and every route is timed on the same clock, so the first is the
+  quickest of what both know. The map shows them (the selected one in white).
+  **Avoid hwy** leaves highways and freeways out altogether, and stays as you
+  set it; where no way exists without one, the route says **HIGHWAY
+  UNAVOIDABLE**. **Navigate** starts the route.
+- **Live traffic** needs a free TomTom key (phone app, **SETUP**): then the
+  times count it (**LIVE TRAFFIC**, or the minutes it costs), and every four
+  minutes of driving Argus looks for a quicker way. When one saves two minutes
+  or more, the car asks: **SWITCH** or **KEEP**. Without the key no free source
+  knows the traffic, and the phone's route card says so.
+- **From the phone:** set the destination on the phone (WHERE TO, or a long
+  press on the map) and press **GO IN CAR**: the car plans it and drives.
+  With no car connected the button is **TO CAR**, and the destination waits
+  for the next time Argus opens in the car (it starts by itself within half
+  an hour, shows the route within six). While the car drives, the phone
+  shows where to, the arrival time and **END**.
 - **On the route:** Android Auto's routing card shows the next maneuver
   (ctOS arrows), its distance and road, the one after, and the remaining
   distance, time and arrival. The arrow stays on the route line, corners and
@@ -217,7 +231,7 @@ car's battery) with a thin meter, and the range; **LOW** in red when the car
 says fuel is low. Tap it for a few seconds of the rest: make, model and year,
 a hybrid's battery, odometer, and the average consumption since your last
 fill-up (MPG, or L/100 km by region). It hides the moment you drive off, and
-**LAYERS**, **VEHICLE INFO** turns it off for good. Everything comes from the
+**VEHICLE INFO** (**LAYERS**, **ALL**, **DISPLAY**) turns it off for good. Everything comes from the
 car through Android Auto (car API level 3 and up); what a car does not report
 reads `--`. The average needs your tank size: long-press the Argus icon,
 **Settings and keys**, **VEHICLE**, then drive some distance after a fill-up.
@@ -240,23 +254,22 @@ reads `--`. The average needs your tank size: long-press the Argus icon,
   RECENTER; dragging switches to free look, and the map follows you again by
   itself after ten seconds without a touch once you are driving; RECENTER
   brings it back in about half a second.
-- **LAYERS** (top right, beside WHERE TO and the camera button): the same
-  layers as the phone, in six short groups so every one fits on any car
-  screen: **TRAFFIC** (incidents, CHP, Waze, traffic flow, simulated traffic,
-  traffic lights), **CAMERAS** (traffic cameras, public webcams, surveillance
-  and ALPR locations), **AIRCRAFT** (flights, military), **WEATHER** (radar,
-  lightning, fires, quakes), **PLACES** (your saved places, landmarks) and
-  **DISPLAY**. Each group's row says which of its layers are on; open it for a
-  switch per layer, each with its map glyph. The car shows the road-safe
-  layers you left on in the phone app, and a switch here changes them for the
-  phone too (it opens with them next time). A group lists only layers this
-  build can show: traffic incidents and traffic flow appear once the phone's
-  proxy has a TomTom key, fires once it has a NASA FIRMS key (phone app,
-  **SETUP**). The header has two presets, **DRIVE** (traffic incidents, CHP
-  incidents, traffic cameras, surveillance and ALPR locations) and the
-  aircraft glyph for **Sky** (aircraft overhead). Before the phone app has
-  ever run, the car starts with Drive.
-- **DISPLAY** (the last LAYERS row): **SPEED** (the speed square), **ICON
+- **LAYERS** (top right) opens a panel beside the map, which stays in view and
+  changes as you press. One list of switches: the layers that are on first,
+  then the ones you use most. Four buttons with it: **DRIVE** (traffic
+  incidents, CHP incidents, traffic cameras, surveillance and ALPR locations),
+  **SKY** (aircraft overhead), **OFF** (everything) and **ALL** (every layer
+  in groups, and DISPLAY). A panel beside the map needs an Android Auto with
+  car API level 5 or later; an older one shows the same list full screen.
+- **HIDE** (top right) takes every layer off the map in one press; it turns
+  into **SHOW**, which brings the same ones back.
+- The car shows the road-safe layers you left on in the phone app, and a
+  switch here changes them for the phone too (it opens with them next time).
+  The list has only layers this build can show: traffic incidents and traffic
+  flow appear once the phone's proxy has a TomTom key, fires once it has a
+  NASA FIRMS key (phone app, **SETUP**). Before the phone app has ever run,
+  the car starts with Drive.
+- **DISPLAY** (**LAYERS**, **ALL**, the last row): **SPEED** (the speed square), **ICON
   SIZE** (every map icon, 75 to 200 %; each press steps up, after 200 it
   starts again at 75) and **VEHICLE INFO**. ICON SIZE is the same setting as
   the phone's **SETTINGS**, **ICONS**: a change on either applies on the
@@ -271,13 +284,14 @@ reads `--`. The average needs your tank size: long-press the Argus icon,
 - **Aircraft** are drawn on their ground track, like a radar scope: the car's
   camera looks down from below cruise altitude, so aircraft drawn at altitude
   would never be in view. Their flight level stays on their labels.
-- **Touch screens:** drag to pan, pinch or double-tap to zoom, tap a contact to
+- **Touch screens:** drag to pan (a flick lets the map roll on), pinch or double-tap to zoom, tap a contact to
   select it (its row turns green, marked 00).
 - **Readouts:** bottom left of the free area, a small speed square (the car's
   own speedometer when Android Auto gives it, else the GPS; km/h, or mph
   where the phone's region uses it). It says **NO GPS** in red when no
   position has come for five seconds, rather than showing an old number.
-  Beside it the road you are on, and above it one line: the selected contact,
+  On a route the posted limit stands beside it, where OpenStreetMap knows it;
+  the speed turns red when you are clearly over. Then the road you are on, and above it one line: the selected contact,
   or the nearest one, **what is ahead first** (within 60 degrees of your
   course, marked with a white edge), with its range and an arrow showing where
   it lies on the map.
@@ -310,7 +324,8 @@ draws, so the car version is built to stay light:
 - Layers that load by area refetch when you have driven about a third of the
   view away (checked every 4 seconds), and not at all for GPS wander.
 - A drag or pinch reaches the map at once, then at most once per display
-  frame. The map pauses (no drawing, no polling) whenever another app is in
+  frame. Android Auto sends drags in uneven steps, about 30 a second: the map
+  spreads them over its own 60 frames. The map pauses (no drawing, no polling) whenever another app is in
   front on the car screen; location keeps running.
 - The thermal ladder still applies: if frames slow down as the phone heats,
   the car lowers its resolution further.

@@ -7,6 +7,7 @@
 // route, what lies ahead of it). Angles in degrees clockwise from north,
 // distances in metres, durations in seconds, times in epoch milliseconds.
 
+import { minutesMore, routeCost } from '../core/nav/compare.js';
 import { bearingDeg, clamp, distanceM, formatDistance } from './model.js';
 
 // ------------------------------------------------------------- maneuvers
@@ -261,15 +262,23 @@ export function searchPayload(places, here, units = 'metric', max = 8) {
  * three at most, without their geometry (the page draws them itself).
  */
 export function routesPayload(routes, units = 'metric', reqId = null) {
+  const list = (routes || []).slice(0, 3);
+  const best = list.reduce((a, r) => (a && routeCost(a) <= routeCost(r) ? a : r), null);
   return {
     reqId,
-    routes: (routes || []).slice(0, 3).map((r) => ({
+    routes: list.map((r) => ({
       id: text(r.id, 120),
       provider: text(r.provider, 20),
       summary: text(r.summary, 120),
       distanceM: num(r.distanceM),
       distance: carDistance(r.distanceM, units),
-      durationS: num(r.durationS),
+      // Door to door: the drive and the expected wait at its traffic lights.
+      durationS: num(routeCost(r)),
+      fastest: r === best,
+      extraMin: minutesMore(r, best),
+      // TomTom's times carry live traffic; the other routers know none.
+      live: r.provider === 'tomtom',
+      highway: Boolean(r.usesHighway),
       trafficDelayS: num(r.trafficDelayS),
       signals: num(r.signals),
       signalDelayS: num(r.signalDelayS),
@@ -277,6 +286,32 @@ export function routesPayload(routes, units = 'metric', reqId = null) {
       warnings: (r.warnings || []).slice(0, 3).map((w) => text(w, 120)),
     })),
   };
+}
+
+/** A quicker way found while driving (NavState.faster), or none any more. */
+export function fasterPayload(faster) {
+  if (!faster?.route) return { savesS: 0 };
+  return {
+    savesS: Math.max(0, Math.round(faster.savesS) || 0),
+    summary: text(faster.route.summary, 120),
+  };
+}
+
+const KMH_PER_MILE = 1.609344;
+/**
+ * The posted limit as the sign shows it (mph signs come in fives), and
+ * whether the vehicle is clearly over it (a little over is the GPS).
+ * @param {number|null} kmh  the limit
+ * @param {number|null} speedMps
+ */
+export function speedLimit(kmh, speedMps, units = 'metric') {
+  if (!(kmh > 0)) return null;
+  const imperial = units === 'imperial';
+  const value = imperial ? Math.round(kmh / KMH_PER_MILE / 5) * 5 : Math.round(kmh);
+  const speed = Number.isFinite(speedMps)
+    ? (speedMps * 3.6) / (imperial ? KMH_PER_MILE : 1)
+    : 0;
+  return { value, over: speed > value + Math.max(3, value * 0.07) };
 }
 
 function stepPayload(step, side) {

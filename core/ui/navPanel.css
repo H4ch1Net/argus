@@ -397,6 +397,10 @@
   color: var(--textPrimaryDim);
 }
 
+.ct-nav__fastest {
+  margin-left: 8px;
+}
+
 /* ---------- strip ---------- */
 .ct-nav__strip {
   display: flex;

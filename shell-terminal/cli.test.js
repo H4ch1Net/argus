@@ -379,7 +379,7 @@ test('route --avoid-highways asks Valhalla and prints signals and alternatives',
   );
   assert.equal(calls[0][0], 'valhalla');
   assert.deepEqual(JSON.parse(calls[0][1].json).costing_options, {
-    auto: { use_highways: 0 },
+    auto: { exclude_highways: true },
   });
   const text = c.out.join('\n');
   assert.match(text, /Turn left onto 16th Street/);
